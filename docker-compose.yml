@@ -1,0 +1,13 @@
+# Real Redis 7 on port 6379, used as the reference for differential tests and benchmarks.
+# Start it with: docker compose up -d
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: redis-ts-reference
+    ports:
+      - '6379:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
