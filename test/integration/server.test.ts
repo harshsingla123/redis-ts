@@ -1,0 +1,64 @@
+import { once } from 'node:events';
+import net from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { startServer } from '../../src/server.js';
+
+let server: net.Server;
+let port: number;
+
+beforeAll(async () => {
+  server = startServer({ port: 0, host: '127.0.0.1', log: false }); // port 0 = any free port
+  await once(server, 'listening');
+  port = (server.address() as net.AddressInfo).port;
+});
+
+afterAll(() => {
+  server.close();
+});
+
+/** Opens a connection, sends the chunks one by one, and collects the reply bytes. */
+async function exchange(chunks: string[], expectedLength: number): Promise<string> {
+  const socket = net.connect(port, '127.0.0.1');
+  await once(socket, 'connect');
+  let received = '';
+  const done = new Promise<string>((resolve, reject) => {
+    socket.on('data', (data) => {
+      received += data.toString();
+      if (received.length >= expectedLength) resolve(received);
+    });
+    socket.on('error', reject);
+    socket.on('close', () => resolve(received));
+  });
+  for (const chunk of chunks) {
+    socket.write(chunk);
+    await new Promise((r) => setTimeout(r, 5)); // force separate TCP writes
+  }
+  const reply = await done;
+  socket.destroy();
+  return reply;
+}
+
+describe('server over TCP', () => {
+  it('answers PING', async () => {
+    expect(await exchange(['*1\r\n$4\r\nPING\r\n'], 7)).toBe('+PONG\r\n');
+  });
+
+  it('answers a command split across several writes', async () => {
+    const reply = await exchange(['*2\r\n$4\r\nEC', 'HO\r\n$5\r\nhel', 'lo\r\n'], 11);
+    expect(reply).toBe('$5\r\nhello\r\n');
+  });
+
+  it('answers pipelined commands in order', async () => {
+    const reply = await exchange(['*1\r\n$4\r\nPING\r\n*2\r\n$4\r\nECHO\r\n$1\r\nx\r\n'], 14);
+    expect(reply).toBe('+PONG\r\n$1\r\nx\r\n');
+  });
+
+  it('accepts inline commands', async () => {
+    expect(await exchange(['PING\r\n'], 7)).toBe('+PONG\r\n');
+  });
+
+  it('replies with a protocol error and closes the connection on bad input', async () => {
+    const reply = await exchange(['*1\r\n$abc\r\n'], 1);
+    expect(reply).toMatch(/^-ERR Protocol error/);
+  });
+});
