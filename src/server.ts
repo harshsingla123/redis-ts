@@ -1,6 +1,7 @@
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { dispatch } from './commands/index.js';
+import { Keyspace } from './store/keyspace.js';
 import { RespParser, RespProtocolError, encode, type RespValue } from './protocol/resp.js';
 
 /** Port 6380, so a real Redis on 6379 can run next to this server for comparison tests. */
@@ -20,6 +21,7 @@ export interface ServerOptions {
 export function startServer(options: ServerOptions = {}): net.Server {
   const { port = DEFAULT_PORT, host, log = true } = options;
   const say = log ? console.log : () => {};
+  const db = new Keyspace(); // one keyspace, shared by every connection
 
   const server = net.createServer((socket) => {
     const peer = `${socket.remoteAddress ?? 'unknown'}:${socket.remotePort ?? 0}`;
@@ -51,7 +53,7 @@ export function startServer(options: ServerOptions = {}): net.Server {
           return;
         }
         if (argv.length === 0) continue; // empty inline line: Redis ignores it
-        replies.push(encode(dispatch(argv)));
+        replies.push(encode(dispatch(argv, db)));
       }
       if (replies.length > 0) socket.write(Buffer.concat(replies));
     });

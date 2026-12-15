@@ -62,3 +62,18 @@ describe('server over TCP', () => {
     expect(reply).toMatch(/^-ERR Protocol error/);
   });
 });
+
+describe('string commands over TCP', () => {
+  it('SET then GET, pipelined, with a 64-bit INCR reply', async () => {
+    const reply = await exchange(
+      [
+        '*3\r\n$3\r\nSET\r\n$3\r\nkey\r\n$5\r\nhello\r\n' +
+          '*2\r\n$3\r\nGET\r\n$3\r\nkey\r\n' +
+          '*3\r\n$3\r\nSET\r\n$1\r\nn\r\n$19\r\n9223372036854775806\r\n' +
+          '*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n',
+      ],
+      43,
+    );
+    expect(reply).toBe('+OK\r\n$5\r\nhello\r\n+OK\r\n:9223372036854775807\r\n');
+  });
+});

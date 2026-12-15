@@ -3,8 +3,8 @@
 A Redis-compatible in-memory data store written from scratch in TypeScript on Node.js. It speaks
 the RESP protocol, so standard clients such as `redis-cli` and `ioredis` can talk to it.
 
-> **Status: in progress.** The project scaffold is in place; the server currently accepts TCP
-> connections and logs them, but does not handle commands yet.
+> **Status: in progress.** The server speaks RESP and handles `PING`, `ECHO` and the string
+> commands `GET`, `SET`, `INCR`, `DEL` and `EXISTS`.
 
 ## Why
 
@@ -21,7 +21,7 @@ npm install
 npm run dev          # start the server on port 6380, restarting on file changes
 ```
 
-In another terminal (once commands are implemented):
+In another terminal:
 
 ```sh
 redis-cli -p 6380 PING
@@ -66,8 +66,8 @@ docs/adr/              architecture decision records
 
 ## Planned features
 
-- [ ] RESP2 parser and encoder that handle partial and pipelined input
-- [ ] Strings: `GET`, `SET` (with `EX`/`PX`/`NX`/`XX`), `INCR`, `DEL`, `EXISTS`
+- [x] RESP2 parser and encoder that handle partial and pipelined input
+- [x] Strings: `GET`, `SET` (with `EX`/`PX`/`NX`/`XX`), `INCR`, `DEL`, `EXISTS`
 - [ ] Lists, hashes and sets
 - [ ] Sorted sets backed by a skip list
 - [ ] Key expiry (lazy and active)

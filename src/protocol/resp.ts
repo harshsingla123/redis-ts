@@ -18,7 +18,7 @@
 export type RespValue =
   | { type: 'simple'; value: string }
   | { type: 'error'; value: string }
-  | { type: 'integer'; value: number }
+  | { type: 'integer'; value: number | bigint }
   | { type: 'bulk'; value: Buffer | null }
   | { type: 'array'; value: RespValue[] | null };
 
@@ -229,7 +229,7 @@ function singleLine(text: string): string {
 
 export const simple = (value: string): RespValue => ({ type: 'simple', value });
 export const error = (value: string): RespValue => ({ type: 'error', value });
-export const integer = (value: number): RespValue => ({ type: 'integer', value });
+export const integer = (value: number | bigint): RespValue => ({ type: 'integer', value });
 export const bulk = (value: Buffer | string | null): RespValue => ({
   type: 'bulk',
   value: typeof value === 'string' ? Buffer.from(value) : value,
