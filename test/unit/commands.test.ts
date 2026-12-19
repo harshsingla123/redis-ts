@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dispatch } from '../../src/commands/index.js';
-import { NULL_BULK, OK, bulk, error, integer, simple } from '../../src/protocol/resp.js';
+import { NULL_BULK, OK, array, bulk, error, integer, simple } from '../../src/protocol/resp.js';
 import { Keyspace } from '../../src/store/keyspace.js';
 
 let db: Keyspace;
@@ -180,5 +180,141 @@ describe('DEL and EXISTS', () => {
   it('check arity', () => {
     expect(run('DEL')).toEqual(error("ERR wrong number of arguments for 'del' command"));
     expect(run('EXISTS')).toEqual(error("ERR wrong number of arguments for 'exists' command"));
+  });
+});
+
+const bulks = (...items: string[]) => array(items.map((s) => bulk(s)));
+
+describe('lists', () => {
+  it('LPUSH adds to the head in argument order, RPUSH to the tail', () => {
+    expect(run('LPUSH', 'l', 'a', 'b', 'c')).toEqual(integer(3));
+    expect(run('RPUSH', 'l', 'x', 'y')).toEqual(integer(5));
+    expect(run('LRANGE', 'l', '0', '-1')).toEqual(bulks('c', 'b', 'a', 'x', 'y'));
+    expect(run('LLEN', 'l')).toEqual(integer(5));
+  });
+
+  it('LRANGE handles negative and out-of-range indexes like Redis', () => {
+    run('RPUSH', 'l', 'a', 'b', 'c');
+    expect(run('LRANGE', 'l', '-2', '-1')).toEqual(bulks('b', 'c'));
+    expect(run('LRANGE', 'l', '-100', '1')).toEqual(bulks('a', 'b'));
+    expect(run('LRANGE', 'l', '1', '100')).toEqual(bulks('b', 'c'));
+    expect(run('LRANGE', 'l', '0', '-5')).toEqual(bulks()); // stop before the first element
+    expect(run('LRANGE', 'l', '2', '1')).toEqual(bulks());
+    expect(run('LRANGE', 'l', '5', '10')).toEqual(bulks());
+    expect(run('LRANGE', 'missing', '0', '-1')).toEqual(bulks());
+    expect(run('LRANGE', 'l', 'a', '1')).toEqual(
+      error('ERR value is not an integer or out of range'),
+    );
+  });
+
+  it('LPOP and RPOP take one element or a count, and delete the emptied key', () => {
+    run('RPUSH', 'l', 'a', 'b', 'c', 'd');
+    expect(run('LPOP', 'l')).toEqual(bulk('a'));
+    expect(run('RPOP', 'l')).toEqual(bulk('d'));
+    expect(run('LPOP', 'l', '0')).toEqual(bulks());
+    expect(run('RPOP', 'l', '5')).toEqual(bulks('c', 'b'));
+    expect(run('EXISTS', 'l')).toEqual(integer(0));
+    expect(run('LPOP', 'l')).toEqual(NULL_BULK);
+    expect(run('LPOP', 'l', '2')).toEqual(array(null));
+  });
+
+  it('LPOP rejects a bad count and extra arguments', () => {
+    const outOfRange = error('ERR value is out of range, must be positive');
+    expect(run('LPOP', 'l', '-1')).toEqual(outOfRange);
+    expect(run('LPOP', 'l', 'x')).toEqual(outOfRange);
+    expect(run('RPOP', 'l', '1', '2')).toEqual(
+      error("ERR wrong number of arguments for 'rpop' command"),
+    );
+  });
+
+  it('LPUSH copes with a very long argument list', () => {
+    const items = Array.from({ length: 200_000 }, (_, i) => String(i));
+    const argv = ['LPUSH', 'l', ...items].map((a) => Buffer.from(a));
+    expect(dispatch(argv, db)).toEqual(integer(200_000));
+    expect(run('LRANGE', 'l', '0', '1')).toEqual(bulks('199999', '199998'));
+  });
+});
+
+describe('hashes', () => {
+  it('HSET counts only new fields and HGET reads them back', () => {
+    expect(run('HSET', 'h', 'a', '1', 'b', '2')).toEqual(integer(2));
+    expect(run('HSET', 'h', 'a', '9', 'c', '3')).toEqual(integer(1));
+    expect(run('HGET', 'h', 'a')).toEqual(bulk('9'));
+    expect(run('HGET', 'h', 'zz')).toEqual(NULL_BULK);
+    expect(run('HGET', 'missing', 'a')).toEqual(NULL_BULK);
+    expect(run('HLEN', 'h')).toEqual(integer(3));
+    expect(run('HEXISTS', 'h', 'b')).toEqual(integer(1));
+    expect(run('HEXISTS', 'h', 'zz')).toEqual(integer(0));
+    expect(run('HGETALL', 'h')).toEqual(bulks('a', '9', 'b', '2', 'c', '3'));
+    expect(run('HGETALL', 'missing')).toEqual(bulks());
+  });
+
+  it('HSET needs a value for every field', () => {
+    expect(run('HSET', 'h', 'a', '1', 'b')).toEqual(
+      error("ERR wrong number of arguments for 'hset' command"),
+    );
+    expect(run('EXISTS', 'h')).toEqual(integer(0));
+  });
+
+  it('HDEL counts removed fields and deletes the emptied key', () => {
+    run('HSET', 'h', 'a', '1', 'b', '2');
+    expect(run('HDEL', 'h', 'a', 'zz', 'a')).toEqual(integer(1));
+    expect(run('HDEL', 'h', 'b')).toEqual(integer(1));
+    expect(run('EXISTS', 'h')).toEqual(integer(0));
+    expect(run('HDEL', 'h', 'b')).toEqual(integer(0));
+  });
+
+  it('keeps binary fields intact', () => {
+    const field = Buffer.from([0xff, 0x00]);
+    dispatch([Buffer.from('HSET'), Buffer.from('h'), field, Buffer.from('v')], db);
+    expect(run('HGETALL', 'h')).toEqual(array([bulk(field), bulk('v')]));
+  });
+});
+
+describe('sets', () => {
+  it('SADD and SREM count only real changes', () => {
+    expect(run('SADD', 's', 'a', 'b', 'a')).toEqual(integer(2));
+    expect(run('SADD', 's', 'b', 'c')).toEqual(integer(1));
+    expect(run('SCARD', 's')).toEqual(integer(3));
+    expect(run('SISMEMBER', 's', 'c')).toEqual(integer(1));
+    expect(run('SISMEMBER', 's', 'z')).toEqual(integer(0));
+    expect(run('SMEMBERS', 's')).toEqual(bulks('a', 'b', 'c'));
+    expect(run('SREM', 's', 'a', 'z')).toEqual(integer(1));
+    expect(run('SREM', 'missing', 'a')).toEqual(integer(0));
+  });
+
+  it('deletes the emptied key', () => {
+    run('SADD', 's', 'a');
+    run('SREM', 's', 'a');
+    expect(run('EXISTS', 's')).toEqual(integer(0));
+    expect(run('SMEMBERS', 's')).toEqual(bulks());
+    expect(run('SCARD', 's')).toEqual(integer(0));
+  });
+});
+
+describe('WRONGTYPE', () => {
+  const wrongType = error('WRONGTYPE Operation against a key holding the wrong kind of value');
+
+  it('refuses commands of one type on a key of another', () => {
+    run('SET', 'str', 'v');
+    run('RPUSH', 'list', 'a');
+    run('HSET', 'hash', 'f', 'v');
+    run('SADD', 'set', 'm');
+    expect(run('GET', 'list')).toEqual(wrongType);
+    expect(run('INCR', 'hash')).toEqual(wrongType);
+    expect(run('LPUSH', 'str', 'x')).toEqual(wrongType);
+    expect(run('LRANGE', 'set', '0', '-1')).toEqual(wrongType);
+    expect(run('HGET', 'list', 'f')).toEqual(wrongType);
+    expect(run('SADD', 'hash', 'x')).toEqual(wrongType);
+    expect(run('LRANGE', 'list', '0', '-1')).toEqual(bulks('a')); // nothing was changed
+  });
+
+  it('SET, DEL and EXISTS work on any type', () => {
+    run('RPUSH', 'k', 'a');
+    expect(run('EXISTS', 'k')).toEqual(integer(1));
+    expect(run('SET', 'k', 'v')).toEqual(OK);
+    expect(run('GET', 'k')).toEqual(bulk('v'));
+    run('SADD', 's', 'm');
+    expect(run('DEL', 's')).toEqual(integer(1));
   });
 });
