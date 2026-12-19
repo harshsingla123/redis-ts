@@ -6,6 +6,7 @@ import { Replication, type Connection } from './replication/replication.js';
 import { snapshot } from './replication/snapshot.js';
 import { PubSub, type Kind, type Subscriber } from './pubsub/pubsub.js';
 import { Keyspace, Watch } from './store/keyspace.js';
+import { EVICTION_POLICIES, parseBytes, type EvictionPolicy } from './store/memory.js';
 import {
   RespParser,
   RespProtocolError,
@@ -35,12 +36,18 @@ export interface ServerOptions {
   replicaOf?: { host: string; port: number };
   /** Bytes of recent writes kept for replicas that reconnect (default 1 MB, as in Redis). */
   replBacklogSize?: number;
+  /** Most bytes the data may use (an estimate, see store/memory.ts); 0, the default, is no limit. */
+  maxmemory?: number;
+  /** What to delete when over maxmemory (default noeviction: refuse writes that add data). */
+  maxmemoryPolicy?: EvictionPolicy;
 }
 
 const READONLY = error("READONLY You can't write against a read only replica.");
 const QUEUED = simple('QUEUED');
 const EXECABORT = error('EXECABORT Transaction discarded because of previous errors.');
 const NOT_IN_MULTI = error('ERR Command not allowed inside a transaction');
+const OOM_MESSAGE = "OOM command not allowed when used memory > 'maxmemory'.";
+const OOM = error(OOM_MESSAGE);
 /** Arity of the commands the server handles itself, outside the command table. */
 const SERVER_ARITY: Record<string, number> = {
   multi: 1,
@@ -71,6 +78,8 @@ export function startServer(options: ServerOptions = {}): net.Server {
   const { port = DEFAULT_PORT, host, log = true } = options;
   const say = log ? console.log : () => {};
   const db = new Keyspace(); // one keyspace, shared by every connection
+  db.maxmemory = options.maxmemory ?? 0;
+  db.policy = options.maxmemoryPolicy ?? 'noeviction';
   const pubsub = new PubSub();
 
   // Write commands waiting to go to the AOF and the replicas, in the order they took effect.
@@ -192,6 +201,8 @@ export function startServer(options: ServerOptions = {}): net.Server {
     /** Runs or queues one command, with Redis' transaction rules. */
     const run = (name: string, argv: Buffer[]): RespValue | RespValue[] => {
       const invalid = checkCommand(argv, SERVER_ARITY[name]);
+      // As in Redis: evict before every command; if that fails, refuse those that add data.
+      if (!invalid && !db.evict() && addsData(name, tx.queue)) return outOfMemory(name);
       if (tx.queue) {
         // Errors found while queueing make EXEC fail as a whole (EXECABORT).
         if (invalid && name === 'exec') {
@@ -251,6 +262,14 @@ export function startServer(options: ServerOptions = {}): net.Server {
         pending.push([Buffer.from('EXEC')]);
       }
       return array(replies);
+    };
+
+    /** OOM; inside MULTI it also fails the transaction, and an EXEC ends it, as in Redis. */
+    const outOfMemory = (name: string): RespValue => {
+      if (!tx.queue) return OOM;
+      if (name !== 'exec') return ((tx.failed = true), OOM);
+      discard();
+      return error(`EXECABORT Transaction discarded because of: ${OOM_MESSAGE}`);
     };
 
     const discard = (): RespValue => {
@@ -339,13 +358,19 @@ export function startServer(options: ServerOptions = {}): net.Server {
 }
 
 // Start listening only when this file is run directly (not when imported by tests).
-// Settings come from the environment: PORT, APPENDONLY=yes, AOF_PATH, APPENDFSYNC, and
-// REPLICAOF="host port".
+// Settings come from the environment: PORT, APPENDONLY=yes, AOF_PATH, APPENDFSYNC,
+// REPLICAOF="host port", MAXMEMORY (like 100mb) and MAXMEMORY_POLICY.
 const entry = process.argv[1];
 if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
   const { PORT, APPENDONLY, AOF_PATH = 'appendonly.aof', APPENDFSYNC = 'everysec' } = process.env;
+  const { MAXMEMORY = '0', MAXMEMORY_POLICY = 'noeviction' } = process.env;
   if (!FSYNC_POLICIES.includes(APPENDFSYNC as FsyncPolicy)) {
     throw new Error(`APPENDFSYNC must be one of ${FSYNC_POLICIES.join(', ')}`);
+  }
+  const maxmemory = parseBytes(MAXMEMORY);
+  if (maxmemory === null) throw new Error('MAXMEMORY must be a size such as 100mb, or 0');
+  if (!EVICTION_POLICIES.includes(MAXMEMORY_POLICY as EvictionPolicy)) {
+    throw new Error(`MAXMEMORY_POLICY must be one of ${EVICTION_POLICIES.join(', ')}`);
   }
   const [primaryHost, primaryPort] = process.env.REPLICAOF?.split(' ') ?? [];
   startServer({
@@ -353,7 +378,18 @@ if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
     aof: APPENDONLY === 'yes' ? { path: AOF_PATH, fsync: APPENDFSYNC as FsyncPolicy } : undefined,
     replicaOf:
       primaryHost && primaryPort ? { host: primaryHost, port: Number(primaryPort) } : undefined,
+    maxmemory,
+    maxmemoryPolicy: MAXMEMORY_POLICY as EvictionPolicy,
   });
+}
+
+/** True if the command can add data: one marked denyoom, or an EXEC that queued one. */
+function addsData(name: string, queue: Buffer[][] | null): boolean {
+  const denyoom = (n: string) => commands.get(n)?.denyoom === true;
+  if (name === 'exec') {
+    return queue?.some((argv) => denyoom(argv[0]!.toString('latin1').toLowerCase())) ?? false;
+  }
+  return denyoom(name);
 }
 
 /** PUBSUB CHANNELS [pattern] | NUMSUB [channel ...] | NUMPAT. */

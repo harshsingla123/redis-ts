@@ -7,7 +7,11 @@
  * Expiry works in two ways, as in Redis. Lazy: a key is checked whenever a command touches it.
  * Active: `activeExpireCycle` sweeps keys that have a TTL in the background, so expired keys
  * nobody reads again still free their memory.
+ *
+ * With `maxmemory` set, `evict` deletes keys chosen by `policy` while the data's estimated size
+ * (see memory.ts) is over the limit, as Redis does before each command.
  */
+import { sizeOf, type EvictionPolicy } from './memory.js';
 
 /** One client's WATCHed keys. Its EXEC fails if any of them changes first, as in Redis. */
 export class Watch {
@@ -32,8 +36,22 @@ export class Keyspace {
    * the copies cannot drift apart; a replica just hides expired keys from reads, as Redis does.
    */
   replica = false;
-  /** Called when an expired key is deleted, so the deletion can be sent to replicas and the AOF. */
+  /**
+   * Called when an expired or evicted key is deleted, so the deletion can be sent to replicas and
+   * the AOF.
+   */
   onExpire: ((key: string) => void) | undefined;
+  /** Most bytes the data may use, as estimated by memory.ts; 0 means no limit. */
+  maxmemory = 0;
+  policy: EvictionPolicy = 'noeviction';
+  /** Keys deleted by eviction so far (Redis' evicted_keys). */
+  evictedKeys = 0;
+  /** Each key's size when last measured, their total, and the keys changed since then. */
+  private readonly sizes = new Map<string, number>();
+  private used = 0;
+  private readonly resized = new Set<string>();
+  /** Keys from least to most recently used, kept only under an LRU policy. */
+  private readonly recency = new Set<string>();
   /** Where the active sweep stopped, so each call carries on instead of rechecking the same keys. */
   private cursor: Iterator<[string, number]> = this.expires.entries();
   /** The clients watching each key. */
@@ -52,7 +70,9 @@ export class Keyspace {
       if (!this.replica) this.expire(key);
       return undefined;
     }
-    return this.values.get(key);
+    const value = this.values.get(key);
+    if (value !== undefined) this.markUsed(key);
+    return value;
   }
 
   has(key: string): boolean {
@@ -63,14 +83,14 @@ export class Keyspace {
   set(key: string, value: unknown, keepTtl = false): void {
     if (!keepTtl) this.expires.delete(key);
     this.values.set(key, value);
+    this.markUsed(key);
     this.touch(key);
   }
 
   /** Returns true if the key existed (and had not expired). */
   delete(key: string): boolean {
     const existed = this.has(key);
-    this.values.delete(key);
-    this.expires.delete(key);
+    this.remove(key);
     if (existed) this.touch(key);
     return existed;
   }
@@ -99,9 +119,85 @@ export class Keyspace {
    * Records that a key changed, failing the transactions that watch it. set, delete, setExpiry
    * and persist do this themselves; commands that change a collection in place call it, where
    * Redis does (only when something really changed: SADD of an existing member does not).
+   * The key's size is measured again before memory is next checked.
    */
   touch(key: string): void {
+    this.resized.add(key);
     for (const watch of this.watchers.get(key) ?? []) watch.dirty = true;
+  }
+
+  /** Estimated bytes the data uses, compared with maxmemory (Redis' used_memory). */
+  get usedMemory(): number {
+    for (const key of this.resized) {
+      const value = this.values.get(key);
+      const size = value === undefined ? 0 : sizeOf(key, value);
+      this.used += size - (this.sizes.get(key) ?? 0);
+      if (value === undefined) this.sizes.delete(key);
+      else this.sizes.set(key, size);
+    }
+    this.resized.clear();
+    return this.used;
+  }
+
+  /**
+   * Called before each command, as in Redis: while the data is over maxmemory, deletes keys the
+   * policy allows. Returns false if it is still over (noeviction, or no key the policy may take),
+   * so commands that need memory must be refused. A replica never evicts: its primary's DELs keep
+   * it in step, as with Redis' default replica-ignore-maxmemory.
+   */
+  evict(): boolean {
+    if (this.maxmemory === 0 || this.replica || this.loading) return true;
+    while (this.usedMemory > this.maxmemory) {
+      const key = this.victim();
+      if (key === undefined) return false;
+      this.remove(key);
+      this.onExpire?.(key);
+      this.touch(key);
+      this.evictedKeys++;
+    }
+    return true;
+  }
+
+  /** The key the policy evicts next, or undefined if there is none. */
+  private victim(): string | undefined {
+    switch (this.policy) {
+      case 'allkeys-lru':
+        return first(this.recency);
+      case 'volatile-lru':
+        for (const key of this.recency) if (this.expires.has(key)) return key;
+        return undefined;
+      case 'allkeys-random':
+        return pickRandom(this.values.keys(), this.values.size);
+      case 'volatile-random':
+        return pickRandom(this.expires.keys(), this.expires.size);
+      case 'volatile-ttl': {
+        // shortcut: scans every key with a TTL per eviction; sample a few, as Redis does, if
+        // eviction gets slow with many of them.
+        let soonest: string | undefined;
+        let soonestAt = Infinity;
+        for (const [key, at] of this.expires) {
+          if (at < soonestAt) [soonest, soonestAt] = [key, at];
+        }
+        return soonest;
+      }
+      case 'noeviction':
+        return undefined;
+    }
+  }
+
+  /** Moves the key to the most recently used end, under an LRU policy. */
+  private markUsed(key: string): void {
+    if (!this.policy.endsWith('-lru')) return;
+    this.recency.delete(key);
+    this.recency.add(key);
+  }
+
+  /** Deletes the key and everything kept about it, except its watchers. */
+  private remove(key: string): void {
+    this.values.delete(key);
+    this.expires.delete(key);
+    this.recency.delete(key);
+    this.resized.add(key);
   }
 
   watch(watch: Watch, key: string): void {
@@ -177,8 +273,7 @@ export class Keyspace {
   }
 
   private expire(key: string): void {
-    this.values.delete(key);
-    this.expires.delete(key);
+    this.remove(key);
     this.onExpire?.(key);
     // Like Redis: deleting a key that had already expired when it was watched changes nothing
     // for that watcher; for anyone who watched it alive, it is a change.
@@ -192,6 +287,10 @@ export class Keyspace {
   clear(): void {
     this.values.clear();
     this.expires.clear();
+    this.recency.clear();
+    this.sizes.clear();
+    this.resized.clear();
+    this.used = 0;
     this.cursor = this.expires.entries();
     for (const watching of this.watchers.values()) for (const watch of watching) watch.dirty = true;
   }
@@ -200,4 +299,20 @@ export class Keyspace {
   *entries(): Generator<[key: string, value: unknown, expiresAt: number | undefined]> {
     for (const [key, value] of this.values) yield [key, value, this.expires.get(key)];
   }
+}
+
+function first<T>(items: Iterable<T>): T | undefined {
+  for (const item of items) return item;
+  return undefined;
+}
+
+/**
+ * One of `count` items, chosen uniformly.
+ * shortcut: walks to a random position, O(keys) per evicted key; keep the keys in an array (or
+ * sample, as Redis does) if random eviction gets slow with many keys.
+ */
+function pickRandom<T>(items: Iterable<T>, count: number): T | undefined {
+  let skip = Math.floor(Math.random() * count);
+  for (const item of items) if (skip-- === 0) return item;
+  return undefined;
 }

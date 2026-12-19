@@ -7,8 +7,8 @@ the RESP protocol, so standard clients such as `redis-cli` and `ioredis` can tal
 > commands `GET`, `SET`, `INCR`, `DEL` and `EXISTS`, plus lists, hashes, sets, sorted sets and key
 > expiry (`EXPIRE`, `TTL`, `PERSIST`, ...), with optional append-only file persistence and
 > replication (`REPLICAOF`, `ROLE`) with partial resynchronisation, transactions (`MULTI`,
-> `EXEC`, `DISCARD`, `WATCH`) and pub/sub (`SUBSCRIBE`, `PSUBSCRIBE`, `PUBLISH`). Every command is checked
-> against a real Redis 7 by differential tests.
+> `EXEC`, `DISCARD`, `WATCH`), pub/sub (`SUBSCRIBE`, `PSUBSCRIBE`, `PUBLISH`) and a memory limit
+> with eviction policies. Every command is checked against a real Redis 7 by differential tests.
 
 ## Why
 
@@ -70,6 +70,26 @@ moment. A subscribed client may only (un)subscribe and `PING`, as with Redis ove
 `PUBLISH` is not passed on to replicas yet, so a replica's subscribers hear only what is published
 on the replica itself.
 
+### Memory limits
+
+As in Redis, there is no limit by default. `MAXMEMORY` sets one, and `MAXMEMORY_POLICY` says what
+happens when the data grows past it:
+
+```sh
+MAXMEMORY=100mb MAXMEMORY_POLICY=allkeys-lru npm run dev
+```
+
+Before each command, keys are evicted until the data fits: the least recently used
+(`allkeys-lru`, or `volatile-lru` for keys with a TTL only), a random one (`allkeys-random`,
+`volatile-random`) or the one that expires soonest (`volatile-ttl`). With `noeviction`, the
+default, or when no key may be evicted, commands that add data (`SET`, `LPUSH`, `HSET`, ...) get
+Redis' `OOM` error, while reads and deletes still work. Evicted keys reach the AOF and replicas as
+`DEL`; replicas never evict on their own. The LFU policies are not supported.
+
+Memory is an estimate of the data's size, not the process's: Node.js cannot tell how many bytes
+one key takes, and its heap only shrinks when the garbage collector runs. Each key counts its
+bytes plus a fixed overhead, and a large collection is measured from a sample of its elements.
+
 ### Differential tests
 
 The tests in `test/diff` send the same commands to redis-ts and to a real Redis, and fail if any
@@ -107,7 +127,8 @@ src/                         server implementation
   commands/
     index.ts                 command table, validation, and handlers
   store/
-    keyspace.ts              key/value storage, expiry, WATCH tracking
+    keyspace.ts              key/value storage, expiry, WATCH tracking, eviction
+    memory.ts                size estimates and eviction policies for maxmemory
   datatypes/
     skiplist.ts              sorted-set ordering and rank lookup
   persistence/
@@ -124,6 +145,7 @@ test/                        automated checks
     resp.test.ts              protocol parsing and encoding
     aof.test.ts               append-only file replay and recovery
     replication.test.ts       replication data and backlog behavior
+    memory.test.ts            memory accounting and eviction policies
   integration/                server behavior over TCP and process restarts
   diff/                       command-by-command comparison with Redis
     harness.ts                starts clients and normalizes responses
@@ -156,7 +178,7 @@ For an explanation of the code and how its parts work together, see [the code gu
 - [x] Replication with partial resynchronisation
 - [x] Transactions: `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH`
 - [x] Pub/sub
-- [ ] Memory limits and eviction policies
+- [x] Memory limits and eviction policies
 - [ ] `INFO`
 - [ ] Benchmarks and profiling against real Redis
 

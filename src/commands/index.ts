@@ -28,6 +28,8 @@ export interface Command {
   arity: number;
   /** Changes data, so it is logged to the append-only file. */
   write?: boolean;
+  /** Can add data, so it is refused when eviction cannot get under maxmemory (Redis' denyoom). */
+  denyoom?: boolean;
   handler: CommandHandler;
 }
 
@@ -55,10 +57,11 @@ const commandList: Command[] = [
       return value === undefined ? NULL_BULK : bulk(value);
     },
   },
-  { name: 'set', arity: -3, write: true, handler: setCommand },
+  { name: 'set', arity: -3, write: true, denyoom: true, handler: setCommand },
   {
     name: 'incr',
     write: true,
+    denyoom: true,
     arity: 2,
     handler: (argv, db) => {
       const k = key(argv[1]);
@@ -100,8 +103,8 @@ const commandList: Command[] = [
   },
 
   // Lists -------------------------------------------------------------------------------------
-  { name: 'lpush', arity: -3, write: true, handler: push(true) },
-  { name: 'rpush', arity: -3, write: true, handler: push(false) },
+  { name: 'lpush', arity: -3, write: true, denyoom: true, handler: push(true) },
+  { name: 'rpush', arity: -3, write: true, denyoom: true, handler: push(false) },
   { name: 'lpop', arity: -2, write: true, handler: pop('lpop') },
   { name: 'rpop', arity: -2, write: true, handler: pop('rpop') },
   {
@@ -126,6 +129,7 @@ const commandList: Command[] = [
   {
     name: 'hset',
     write: true,
+    denyoom: true,
     arity: -4,
     handler: (argv, db) => {
       if (argv.length % 2 !== 0) return wrongArity('hset'); // field without a value
@@ -185,6 +189,7 @@ const commandList: Command[] = [
   {
     name: 'sadd',
     write: true,
+    denyoom: true,
     arity: -3,
     handler: (argv, db) => {
       const set = lookupOrCreate<StringSet>(db, key(argv[1]), Set);
@@ -230,6 +235,7 @@ const commandList: Command[] = [
   {
     name: 'zadd',
     write: true,
+    denyoom: true,
     arity: -4,
     handler: (argv, db) => {
       if (argv.length % 2 !== 0) return error('ERR syntax error'); // score without a member
@@ -255,6 +261,7 @@ const commandList: Command[] = [
   {
     name: 'zincrby',
     write: true,
+    denyoom: true,
     arity: 4,
     handler: (argv, db) => {
       const increment = parseScore(argv[2] as Buffer);
