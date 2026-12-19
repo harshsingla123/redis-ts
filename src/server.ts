@@ -90,7 +90,8 @@ export function startServer(options: ServerOptions = {}): net.Server {
   const flush = () => {
     if (pending.length === 0) return;
     const entries = pending.splice(0);
-    aof?.append(entries);
+    // PUBLISH goes to replicas (for their subscribers) but not to the AOF, as in Redis.
+    aof?.append(entries.filter((argv) => !isPublish(argv)));
     repl.feed(entries);
   };
 
@@ -127,6 +128,7 @@ export function startServer(options: ServerOptions = {}): net.Server {
           const name = argv[0]!.toString('latin1').toLowerCase();
           // A transaction's markers go to our own AOF too, so it stays whole there.
           if (name === 'multi' || name === 'exec') pending.push(argv);
+          else if (name === 'publish') pubsub.publish(argv[1]!, argv[2]!);
           else pending.push(...aofEntries(argv, dispatch(argv, db), db));
         }
         db.loading = false;
@@ -196,7 +198,7 @@ export function startServer(options: ServerOptions = {}): net.Server {
         case 'punsubscribe':
           return subscribe(name, 'patterns', argv);
         case 'publish':
-          // shortcut: not sent to replicas (Redis does, for their subscribers); add if needed.
+          pending.push(argv);
           return integer(pubsub.publish(argv[1] as Buffer, argv[2] as Buffer));
         case 'info':
           return bulk(
@@ -239,6 +241,11 @@ export function startServer(options: ServerOptions = {}): net.Server {
           return error(`EXECABORT Transaction discarded because of: ${reason}`);
         }
         if (invalid) return ((tx.failed = true), invalid);
+        // Became a replica after queueing writes: Redis refuses the EXEC whole.
+        if (name === 'exec' && repl.isReplica && tx.queue.some(isWrite)) {
+          discard();
+          return error(`EXECABORT Transaction discarded because of: ${READONLY.value as string}`);
+        }
         if (name === 'exec') return exec();
         if (name === 'discard') return discard();
         if (name === 'multi') return error('ERR MULTI calls can not be nested');
@@ -411,6 +418,10 @@ if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
     maxmemoryPolicy: MAXMEMORY_POLICY as EvictionPolicy,
   });
 }
+
+const commandName = (argv: Buffer[]) => argv[0]!.toString('latin1').toLowerCase();
+const isPublish = (argv: Buffer[]) => commandName(argv) === 'publish';
+const isWrite = (argv: Buffer[]) => commands.get(commandName(argv))?.write === true;
 
 /** True if the command can add data: one marked denyoom, or an EXEC that queued one. */
 function addsData(name: string, queue: Buffer[][] | null): boolean {

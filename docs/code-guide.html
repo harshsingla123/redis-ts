@@ -1317,6 +1317,11 @@ hi\r\n        the 2 argument bytes, then the bulk terminator</code></pre>
               <code>EXEC</code> checks queue failure and watched-key changes, clears
               transaction/watch state, and otherwise runs queued commands in order.
             </li>
+            <li>
+              If the server became a replica after writes were queued, <code>EXEC</code> refuses the
+              whole transaction with <code>EXECABORT</code> and a <code>READONLY</code> reason, as
+              Redis does.
+            </li>
             <li><code>DISCARD</code> clears the queue without running it.</li>
             <li>
               <code>WATCH</code> records keys before the transaction. A relevant change makes
@@ -1786,7 +1791,7 @@ Base:   HEAD -> [2, ben] -> [4, zoe] -> [6, ivy] -> [8, amy] -> [9, lee]
           <p>
             Pub/sub sends a message to whoever is subscribed at that moment. Nothing is stored: a
             client that subscribes later never sees earlier messages, and messages never touch the
-            keyspace, the AOF, or the replication stream.
+            keyspace or the AOF.
             <a href="../src/pubsub/pubsub.ts"><code>PubSub</code></a> is one shared object, created
             in <code>startServer()</code> beside the keyspace.
           </p>
@@ -1819,6 +1824,15 @@ Base:   HEAD -> [2, ben] -> [4, zoe] -> [6, ivy] -> [8, amy] -> [9, lee]
               deliveries are socket writes made while C's command runs.
             </p>
           </div>
+          <h3>Publishing through replicas</h3>
+          <p>
+            As in Redis, PUBLISH is added to the pending write batch, so it reaches replicas in
+            order with the writes around it, inside MULTI/EXEC when it was part of a transaction.
+            <code>flush()</code> filters it out of what goes to the AOF: a message is not data and
+            must not be sent again at restart. A replica that receives PUBLISH in its stream
+            delivers it to its own subscribers instead of dispatching it as a command, and passes
+            the bytes on to its own replicas like the rest of the stream.
+          </p>
           <h3>Glob patterns</h3>
           <p>
             <code>globMatch()</code> is a port of Redis's <code>stringmatchlen</code>, so the edge
@@ -2231,11 +2245,10 @@ npm run dev</code></pre>
             current code. Replication snapshots use commands and are designed for redis-ts peers.
           </p>
           <p>
-            Pub/sub, eviction, and INFO each have a deliberate gap. PUBLISH is not forwarded to
-            replicas, so a replica's subscribers do not see messages published on the primary.
-            <code>used_memory</code> is an estimate of the data, not the process size, so
-            <code>maxmemory</code> limits that estimate rather than real memory use. INFO reports
-            the sections and fields listed in section 13, not Redis's full set.
+            Eviction and INFO each have a deliberate gap. <code>used_memory</code> is an estimate of
+            the data, not the process size, so <code>maxmemory</code> limits that estimate rather
+            than real memory use. INFO reports the sections and fields listed in section 13, not
+            Redis's full set.
           </p>
           <p>
             Some implementation choices favor learning and clarity. AOF append is synchronous; a

@@ -265,6 +265,41 @@ describe('replication', () => {
     expect(await c.run('GET', 'chain')).toBe('$ok');
   });
 
+  it("passes PUBLISH on to a replica's subscribers, but not to the AOF", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redis-ts-pub-'));
+    cleanups.unshift(() => Promise.resolve(fs.rmSync(dir, { recursive: true, force: true })));
+    const aof = { path: path.join(dir, 'appendonly.aof'), fsync: 'always' as const };
+    const primary = await node({ aof });
+    const replica = await node();
+    await replica.run('REPLICAOF', '127.0.0.1', String(primary.port));
+    await synced(replica, primary);
+    const subscriber = await Client.connect(replica.port);
+    cleanups.push(() => Promise.resolve(subscriber.close()));
+    await subscriber.send(['SUBSCRIBE', 'news']);
+
+    expect(await primary.run('PUBLISH', 'news', 'hi')).toBe(':0'); // no subscriber on the primary
+    await primary.run('SET', 'k', 'v');
+    await synced(replica, primary);
+    expect((await subscriber.pushed()).map(show)).toEqual([['$message', '$news', '$hi']]);
+    expect(fs.readFileSync(aof.path, 'latin1')).not.toMatch(/PUBLISH/i);
+  });
+
+  it('aborts an EXEC whose queued writes the server, now a replica, may not run', async () => {
+    const primary = await node();
+    const other = await node();
+    expect(await other.run('MULTI')).toBe('+OK');
+    expect(await other.run('SET', 'k', 'v')).toBe('+QUEUED');
+    const admin = await Client.connect(other.port);
+    cleanups.push(() => Promise.resolve(admin.close()));
+    await admin.send(['REPLICAOF', '127.0.0.1', String(primary.port)]);
+
+    expect(await other.run('EXEC')).toBe(
+      "-EXECABORT Transaction discarded because of: READONLY You can't write against a read only replica.",
+    );
+    expect(await other.run('EXEC')).toBe('-ERR EXEC without MULTI');
+    expect(await other.run('GET', 'k')).toBe('$nil');
+  });
+
   it("a replica's append-only file holds the primary's data, without what it had before", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redis-ts-repl-'));
     cleanups.unshift(() => Promise.resolve(fs.rmSync(dir, { recursive: true, force: true })));

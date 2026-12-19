@@ -67,8 +67,8 @@ one drops it at restart, and a replica applies it only once its `EXEC` has arriv
 `SUBSCRIBE`/`UNSUBSCRIBE`, `PSUBSCRIBE`/`PUNSUBSCRIBE` with Redis' glob patterns, `PUBLISH`, and
 `PUBSUB CHANNELS|NUMSUB|NUMPAT`. Messages are not stored: they go to whoever is subscribed at that
 moment. A subscribed client may only (un)subscribe and `PING`, as with Redis over RESP2.
-`PUBLISH` is not passed on to replicas yet, so a replica's subscribers hear only what is published
-on the replica itself.
+As in Redis, `PUBLISH` is passed on to replicas, so their subscribers hear what is published on the
+primary, but it is not written to the AOF.
 
 ### Memory limits
 
