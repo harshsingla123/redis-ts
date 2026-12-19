@@ -398,3 +398,92 @@ describe('sorted sets', () => {
     );
   });
 });
+
+describe('expiry commands', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('EXPIRE sets a TTL that TTL and PTTL report', () => {
+    run('SET', 'k', 'v');
+    expect(run('TTL', 'k')).toEqual(integer(-1));
+    expect(run('EXPIRE', 'k', '10')).toEqual(integer(1));
+    expect(run('TTL', 'k')).toEqual(integer(10));
+    expect(run('PTTL', 'k')).toEqual(integer(10_000));
+    vi.advanceTimersByTime(2_400);
+    expect(run('TTL', 'k')).toEqual(integer(8)); // 7.6 s rounds to 8, as in Redis
+    expect(run('PTTL', 'k')).toEqual(integer(7_600));
+    vi.advanceTimersByTime(7_601);
+    expect(run('TTL', 'k')).toEqual(integer(-2));
+    expect(run('GET', 'k')).toEqual(NULL_BULK);
+  });
+
+  it('PEXPIRE, EXPIREAT and PEXPIREAT', () => {
+    run('SET', 'a', 'v');
+    run('SET', 'b', 'v');
+    run('SET', 'c', 'v');
+    expect(run('PEXPIRE', 'a', '1500')).toEqual(integer(1));
+    expect(run('PTTL', 'a')).toEqual(integer(1500));
+    const inTenSeconds = Math.floor(Date.now() / 1000) + 10;
+    expect(run('EXPIREAT', 'b', String(inTenSeconds))).toEqual(integer(1));
+    expect(run('PTTL', 'b')).toEqual(integer(inTenSeconds * 1000 - Date.now()));
+    expect(run('PEXPIREAT', 'c', String(Date.now() + 250))).toEqual(integer(1));
+    expect(run('PTTL', 'c')).toEqual(integer(250));
+  });
+
+  it('a time in the past deletes the key at once', () => {
+    run('SET', 'a', 'v');
+    run('SET', 'b', 'v');
+    run('SET', 'c', 'v');
+    expect(run('EXPIRE', 'a', '0')).toEqual(integer(1));
+    expect(run('PEXPIRE', 'b', '-5')).toEqual(integer(1));
+    expect(run('EXPIREAT', 'c', '1')).toEqual(integer(1));
+    expect(run('EXISTS', 'a', 'b', 'c')).toEqual(integer(0));
+  });
+
+  it('missing keys, bad numbers and overflow', () => {
+    expect(run('EXPIRE', 'missing', '10')).toEqual(integer(0));
+    expect(run('TTL', 'missing')).toEqual(integer(-2));
+    expect(run('PTTL', 'missing')).toEqual(integer(-2));
+    run('SET', 'k', 'v');
+    expect(run('EXPIRE', 'k', 'soon')).toEqual(
+      error('ERR value is not an integer or out of range'),
+    );
+    expect(run('EXPIRE', 'k', '9223372036854775807')).toEqual(
+      error("ERR invalid expire time in 'expire' command"),
+    );
+    expect(run('PEXPIRE', 'k', '9223372036854775807')).toEqual(
+      error("ERR invalid expire time in 'pexpire' command"),
+    );
+    expect(run('TTL', 'k')).toEqual(integer(-1)); // the failed calls changed nothing
+  });
+
+  it('PERSIST removes the TTL', () => {
+    run('SET', 'k', 'v', 'EX', '5');
+    expect(run('PERSIST', 'k')).toEqual(integer(1));
+    expect(run('TTL', 'k')).toEqual(integer(-1));
+    expect(run('PERSIST', 'k')).toEqual(integer(0));
+    expect(run('PERSIST', 'missing')).toEqual(integer(0));
+    vi.advanceTimersByTime(10_000);
+    expect(run('GET', 'k')).toEqual(bulk('v'));
+  });
+
+  it('works on collections, and new values reset the TTL only for SET', () => {
+    run('RPUSH', 'l', 'a');
+    run('EXPIRE', 'l', '5');
+    run('RPUSH', 'l', 'b'); // changing a list keeps its TTL
+    expect(run('TTL', 'l')).toEqual(integer(5));
+    run('SET', 'l', 'now a string');
+    expect(run('TTL', 'l')).toEqual(integer(-1));
+  });
+
+  it('DBSIZE counts keys', () => {
+    expect(run('DBSIZE')).toEqual(integer(0));
+    run('SET', 'a', '1');
+    run('SADD', 's', 'm');
+    expect(run('DBSIZE')).toEqual(integer(2));
+  });
+});

@@ -79,6 +79,21 @@ const commandList: Command[] = [
     handler: (argv, db) => integer(argv.slice(1).filter((k) => db.has(key(k))).length),
   },
 
+  { name: 'dbsize', arity: 1, handler: (_argv, db) => integer(db.size) },
+
+  // Expiry ------------------------------------------------------------------------------------
+  { name: 'expire', arity: 3, handler: expire('expire', 1000n, false) },
+  { name: 'pexpire', arity: 3, handler: expire('pexpire', 1n, false) },
+  { name: 'expireat', arity: 3, handler: expire('expireat', 1000n, true) },
+  { name: 'pexpireat', arity: 3, handler: expire('pexpireat', 1n, true) },
+  { name: 'ttl', arity: 2, handler: ttl(1000) },
+  { name: 'pttl', arity: 2, handler: ttl(1) },
+  {
+    name: 'persist',
+    arity: 2,
+    handler: (argv, db) => integer(db.persist(key(argv[1])) ? 1 : 0),
+  },
+
   // Lists -------------------------------------------------------------------------------------
   { name: 'lpush', arity: -3, handler: push(true) },
   { name: 'rpush', arity: -3, handler: push(false) },
@@ -351,6 +366,41 @@ function lookupOrCreate<T>(db: Keyspace, k: string, type: new () => unknown): T 
   let value = lookup<T>(db, k, type);
   if (value === undefined) db.set(k, (value = new type() as T));
   return value;
+}
+
+/**
+ * EXPIRE / PEXPIRE key seconds|ms, and EXPIREAT / PEXPIREAT key unix-time: 1 if the TTL was set,
+ * 0 if the key does not exist. A time already in the past deletes the key at once, as in Redis.
+ */
+function expire(name: string, msPerUnit: bigint, absolute: boolean): CommandHandler {
+  return (argv, db) => {
+    const n = parseInt64(argv[2] as Buffer);
+    if (n === null) return NOT_AN_INTEGER;
+    const now = BigInt(Date.now());
+    const ms = n * msPerUnit;
+    const at = absolute ? ms : now + ms;
+    if (ms < INT64_MIN || ms > INT64_MAX || at < INT64_MIN || at > INT64_MAX) {
+      return error(`ERR invalid expire time in '${name}' command`);
+    }
+    const k = key(argv[1]);
+    if (!db.has(k)) return integer(0);
+    if (at <= now) db.delete(k);
+    else db.setExpiry(k, Number(at));
+    return integer(1);
+  };
+}
+
+/** TTL / PTTL key: time left, -1 if the key has no TTL, -2 if it does not exist. */
+function ttl(msPerUnit: number): CommandHandler {
+  return (argv, db) => {
+    const k = key(argv[1]);
+    if (!db.has(k)) return integer(-2);
+    const expiresAt = db.getExpiry(k);
+    if (expiresAt === undefined) return integer(-1);
+    const left = Math.max(0, expiresAt - Date.now());
+    // Redis rounds TTL to the nearest second.
+    return integer(Math.floor((left + msPerUnit / 2) / msPerUnit));
+  };
 }
 
 /** LPUSH / RPUSH key element [element ...]: returns the new length. */

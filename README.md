@@ -4,7 +4,8 @@ A Redis-compatible in-memory data store written from scratch in TypeScript on No
 the RESP protocol, so standard clients such as `redis-cli` and `ioredis` can talk to it.
 
 > **Status: in progress.** The server speaks RESP and handles `PING`, `ECHO` and the string
-> commands `GET`, `SET`, `INCR`, `DEL` and `EXISTS`, plus lists, hashes, sets and sorted sets.
+> commands `GET`, `SET`, `INCR`, `DEL` and `EXISTS`, plus lists, hashes, sets, sorted sets and key
+> expiry (`EXPIRE`, `TTL`, `PERSIST`, ...).
 
 ## Why
 
@@ -70,7 +71,7 @@ docs/adr/              architecture decision records
 - [x] Strings: `GET`, `SET` (with `EX`/`PX`/`NX`/`XX`), `INCR`, `DEL`, `EXISTS`
 - [x] Lists, hashes and sets
 - [x] Sorted sets backed by a skip list
-- [ ] Key expiry (lazy and active)
+- [x] Key expiry (lazy and active)
 - [ ] Append-only file persistence, with crash-recovery tests
 - [ ] Differential tests against real Redis
 - [ ] Replication with partial resynchronisation

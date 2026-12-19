@@ -90,3 +90,28 @@ describe('sorted sets over TCP', () => {
     expect(reply).toBe(':2\r\n*4\r\n$3\r\nbob\r\n$3\r\n7.5\r\n$3\r\nann\r\n$2\r\n50\r\n');
   });
 });
+
+describe('active expiry over TCP', () => {
+  it('removes an expired key that nobody reads, so DBSIZE drops', async () => {
+    // A server of its own, so keys from the other tests do not count.
+    const own = startServer({ port: 0, host: '127.0.0.1', log: false });
+    await once(own, 'listening');
+    const ownPort = (own.address() as net.AddressInfo).port;
+    const ask = async (command: string, expectedLength: number) => {
+      const socket = net.connect(ownPort, '127.0.0.1');
+      await once(socket, 'connect');
+      socket.write(command);
+      let received = '';
+      while (received.length < expectedLength) received += String((await once(socket, 'data'))[0]);
+      socket.destroy();
+      return received;
+    };
+    try {
+      expect(await ask('SET k v PX 50\r\nDBSIZE\r\n', 9)).toBe('+OK\r\n:1\r\n');
+      await new Promise((r) => setTimeout(r, 400)); // several 100 ms expiry cycles
+      expect(await ask('DBSIZE\r\n', 4)).toBe(':0\r\n'); // DBSIZE itself never checks expiry
+    } finally {
+      own.close();
+    }
+  });
+});

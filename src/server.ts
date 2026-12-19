@@ -62,6 +62,11 @@ export function startServer(options: ServerOptions = {}): net.Server {
     socket.on('error', (err) => say(`socket error from ${peer}: ${err.message}`));
   });
 
+  // Active expiry 10 times a second, as Redis does by default. unref: the timer alone does not
+  // keep the process alive.
+  const expiryTimer = setInterval(() => db.activeExpireCycle(), 100).unref();
+  server.on('close', () => clearInterval(expiryTimer));
+
   server.listen(port, host, () => say(`redis-ts listening on port ${port}`));
   return server;
 }
