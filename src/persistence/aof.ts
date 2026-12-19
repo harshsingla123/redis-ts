@@ -1,27 +1,90 @@
+import fs from 'node:fs';
+import { RespParser, array, bulk, encode, toArgv } from '../protocol/resp.js';
+
 /** How often the AOF is flushed to disk, mirroring Redis' appendfsync option. */
 export type FsyncPolicy = 'always' | 'everysec' | 'no';
 
+export const FSYNC_POLICIES: readonly FsyncPolicy[] = ['always', 'everysec', 'no'];
+
 /**
- * Append-only file: logs every write command so the keyspace can be rebuilt after a restart.
+ * Append-only file: logs every write command, as RESP, so the keyspace can be rebuilt after a
+ * restart or a crash by running the commands again.
+ *
+ * Writes are synchronous and happen before the client gets its reply, so an acknowledged write is
+ * always in the file (in the OS cache at least). The fsync policy decides when the OS cache is
+ * forced to disk, which is what survives a power cut:
+ *   always   - after every batch of writes: safest, slowest
+ *   everysec - once a second (Redis' default): lose at most about a second
+ *   no       - leave it to the OS
+ * If writing fails (for example a full disk) the error is thrown and the server stops, rather than
+ * acknowledge writes it could not log.
  */
 export class AppendOnlyFile {
+  private readonly fd: number;
+  private readonly timer: NodeJS.Timeout | undefined;
+
   constructor(
     readonly path: string,
     readonly fsync: FsyncPolicy = 'everysec',
-  ) {}
-
-  append(_argv: Buffer[]): Promise<void> {
-    // TODO: encode the command as RESP and append it, honouring the fsync policy.
-    throw new Error('Not implemented');
+  ) {
+    this.fd = fs.openSync(path, 'a');
+    if (fsync === 'everysec') {
+      this.timer = setInterval(() => fs.fsync(this.fd, () => {}), 1000).unref();
+    }
   }
 
-  replay(_apply: (argv: Buffer[]) => void): Promise<number> {
-    // TODO: read the file, apply each command, handle a truncated tail after a crash.
-    throw new Error('Not implemented');
+  /** Appends commands (each an argv) in one write. */
+  append(commands: Buffer[][]): void {
+    if (commands.length === 0) return;
+    const data = Buffer.concat(commands.map((argv) => encode(array(argv.map((a) => bulk(a))))));
+    for (let offset = 0; offset < data.length;) {
+      offset += fs.writeSync(this.fd, data, offset);
+    }
+    if (this.fsync === 'always') fs.fsyncSync(this.fd);
   }
 
-  close(): Promise<void> {
-    // TODO
-    throw new Error('Not implemented');
+  close(): void {
+    clearInterval(this.timer);
+    fs.fsyncSync(this.fd);
+    fs.closeSync(this.fd);
   }
+}
+
+/** Thrown when the AOF is damaged anywhere but its last command; the server must not start. */
+export class AofCorruptError extends Error {
+  override name = 'AofCorruptError';
+}
+
+/**
+ * Runs every command in the file through `apply`. Returns how many commands ran.
+ *
+ * A crash can leave the last command half written. Like Redis' default (aof-load-truncated yes),
+ * that incomplete tail is cut off the file and loading carries on: its command was never
+ * acknowledged, because replies are sent only after the write. Damage anywhere else is an error.
+ */
+export function replayAof(
+  path: string,
+  apply: (argv: Buffer[]) => void,
+): { commands: number; truncatedBytes: number } {
+  if (!fs.existsSync(path)) return { commands: 0, truncatedBytes: 0 };
+  const data = fs.readFileSync(path);
+  const parser = new RespParser(false);
+
+  let frames;
+  try {
+    frames = parser.feed(data);
+  } catch (err) {
+    throw new AofCorruptError(`bad format in ${path}: ${(err as Error).message}`);
+  }
+  for (const frame of frames) {
+    const argv = toArgv(frame);
+    if (argv === null || argv.length === 0) {
+      throw new AofCorruptError(`bad format in ${path}: expected an array of bulk strings`);
+    }
+    apply(argv);
+  }
+
+  const truncatedBytes = parser.pending;
+  if (truncatedBytes > 0) fs.truncateSync(path, data.length - truncatedBytes);
+  return { commands: frames.length, truncatedBytes };
 }

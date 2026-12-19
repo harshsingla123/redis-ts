@@ -26,6 +26,8 @@ export interface Command {
    * PING is -1 (PING, PING msg), ECHO is 2 (ECHO msg).
    */
   arity: number;
+  /** Changes data, so it is logged to the append-only file. */
+  write?: boolean;
   handler: CommandHandler;
 }
 
@@ -53,9 +55,10 @@ const commandList: Command[] = [
       return value === undefined ? NULL_BULK : bulk(value);
     },
   },
-  { name: 'set', arity: -3, handler: setCommand },
+  { name: 'set', arity: -3, write: true, handler: setCommand },
   {
     name: 'incr',
+    write: true,
     arity: 2,
     handler: (argv, db) => {
       const k = key(argv[1]);
@@ -69,6 +72,7 @@ const commandList: Command[] = [
   },
   {
     name: 'del',
+    write: true,
     arity: -2,
     handler: (argv, db) => integer(argv.slice(1).filter((k) => db.delete(key(k))).length),
   },
@@ -82,23 +86,24 @@ const commandList: Command[] = [
   { name: 'dbsize', arity: 1, handler: (_argv, db) => integer(db.size) },
 
   // Expiry ------------------------------------------------------------------------------------
-  { name: 'expire', arity: 3, handler: expire('expire', 1000n, false) },
-  { name: 'pexpire', arity: 3, handler: expire('pexpire', 1n, false) },
-  { name: 'expireat', arity: 3, handler: expire('expireat', 1000n, true) },
-  { name: 'pexpireat', arity: 3, handler: expire('pexpireat', 1n, true) },
+  { name: 'expire', arity: 3, write: true, handler: expire('expire', 1000n, false) },
+  { name: 'pexpire', arity: 3, write: true, handler: expire('pexpire', 1n, false) },
+  { name: 'expireat', arity: 3, write: true, handler: expire('expireat', 1000n, true) },
+  { name: 'pexpireat', arity: 3, write: true, handler: expire('pexpireat', 1n, true) },
   { name: 'ttl', arity: 2, handler: ttl(1000) },
   { name: 'pttl', arity: 2, handler: ttl(1) },
   {
     name: 'persist',
+    write: true,
     arity: 2,
     handler: (argv, db) => integer(db.persist(key(argv[1])) ? 1 : 0),
   },
 
   // Lists -------------------------------------------------------------------------------------
-  { name: 'lpush', arity: -3, handler: push(true) },
-  { name: 'rpush', arity: -3, handler: push(false) },
-  { name: 'lpop', arity: -2, handler: pop('lpop') },
-  { name: 'rpop', arity: -2, handler: pop('rpop') },
+  { name: 'lpush', arity: -3, write: true, handler: push(true) },
+  { name: 'rpush', arity: -3, write: true, handler: push(false) },
+  { name: 'lpop', arity: -2, write: true, handler: pop('lpop') },
+  { name: 'rpop', arity: -2, write: true, handler: pop('rpop') },
   {
     name: 'llen',
     arity: 2,
@@ -120,6 +125,7 @@ const commandList: Command[] = [
   // Hashes ------------------------------------------------------------------------------------
   {
     name: 'hset',
+    write: true,
     arity: -4,
     handler: (argv, db) => {
       if (argv.length % 2 !== 0) return wrongArity('hset'); // field without a value
@@ -143,6 +149,7 @@ const commandList: Command[] = [
   },
   {
     name: 'hdel',
+    write: true,
     arity: -3,
     handler: (argv, db) => {
       const k = key(argv[1]);
@@ -175,6 +182,7 @@ const commandList: Command[] = [
   // Sets --------------------------------------------------------------------------------------
   {
     name: 'sadd',
+    write: true,
     arity: -3,
     handler: (argv, db) => {
       const set = lookupOrCreate<StringSet>(db, key(argv[1]), Set);
@@ -185,6 +193,7 @@ const commandList: Command[] = [
   },
   {
     name: 'srem',
+    write: true,
     arity: -3,
     handler: (argv, db) => {
       const k = key(argv[1]);
@@ -216,6 +225,7 @@ const commandList: Command[] = [
   // Sorted sets -------------------------------------------------------------------------------
   {
     name: 'zadd',
+    write: true,
     arity: -4,
     handler: (argv, db) => {
       if (argv.length % 2 !== 0) return error('ERR syntax error'); // score without a member
@@ -232,6 +242,7 @@ const commandList: Command[] = [
   },
   {
     name: 'zincrby',
+    write: true,
     arity: 4,
     handler: (argv, db) => {
       const increment = parseScore(argv[2] as Buffer);
@@ -247,6 +258,7 @@ const commandList: Command[] = [
   },
   {
     name: 'zrem',
+    write: true,
     arity: -3,
     handler: (argv, db) => {
       const k = key(argv[1]);
@@ -335,6 +347,38 @@ export function dispatch(argv: Buffer[], db: Keyspace): RespValue {
   }
 }
 
+/**
+ * What to append to the AOF for a command that just ran: a list of argvs, often empty.
+ *
+ * Only write commands that changed something are logged. An error, or a null reply (SET NX that
+ * did not set, LPOP on a missing key), means nothing changed. Relative times are turned into an
+ * absolute PEXPIREAT, read back from the keyspace, so a TTL does not restart when the file is
+ * replayed later; an EXPIRE that deleted the key becomes DEL.
+ */
+export function aofEntries(argv: Buffer[], reply: RespValue, db: Keyspace): Buffer[][] {
+  const command = commands.get((argv[0] as Buffer).toString().toLowerCase());
+  if (!command?.write || reply.type === 'error' || reply.value === null) return [];
+
+  const k = argv[1] as Buffer;
+  const expiresAt = db.getExpiry(key(k));
+  const pexpireat = () => [Buffer.from('PEXPIREAT'), k, Buffer.from(String(expiresAt))];
+  switch (command.name) {
+    case 'set': {
+      // It succeeded, so a plain SET gives the same result; any EX / PX becomes PEXPIREAT.
+      const plain = argv.slice(0, 3);
+      return expiresAt === undefined ? [plain] : [plain, pexpireat()];
+    }
+    case 'expire':
+    case 'pexpire':
+    case 'expireat':
+    case 'pexpireat':
+      if (reply.value === 0) return []; // no such key
+      return [expiresAt === undefined ? [Buffer.from('DEL'), k] : pexpireat()];
+    default:
+      return [argv];
+  }
+}
+
 /*
  * Value types are told apart by their JavaScript class:
  *   string = Buffer, list = Buffer[], hash = Map<field, Buffer>, set = Set<member>,
@@ -384,7 +428,8 @@ function expire(name: string, msPerUnit: bigint, absolute: boolean): CommandHand
     }
     const k = key(argv[1]);
     if (!db.has(k)) return integer(0);
-    if (at <= now) db.delete(k);
+    if (at <= now && !db.loading)
+      db.delete(k); // while loading the AOF, expiry waits
     else db.setExpiry(k, Number(at));
     return integer(1);
   };

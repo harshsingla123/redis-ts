@@ -12,6 +12,12 @@ export class Keyspace {
   private readonly values = new Map<string, unknown>();
   /** Absolute expiry times in Unix milliseconds, only for keys that have one. */
   private readonly expires = new Map<string, number>();
+  /**
+   * True while the AOF is replayed. Expiry is paused then, as in Redis: a key that was alive when a
+   * command was logged must still be there when that command runs again, or the replay would go
+   * another way. Expired keys are removed once loading ends.
+   */
+  loading = false;
   /** Where the active sweep stopped, so each call carries on instead of rechecking the same keys. */
   private cursor: Iterator<[string, number]> = this.expires.entries();
 
@@ -24,7 +30,7 @@ export class Keyspace {
   get(key: string): unknown {
     const expiresAt = this.expires.get(key);
     // Same rule as Redis: a key is expired once the clock has passed its expiry time.
-    if (expiresAt !== undefined && Date.now() > expiresAt) {
+    if (expiresAt !== undefined && !this.loading && Date.now() > expiresAt) {
       this.values.delete(key);
       this.expires.delete(key);
       return undefined;

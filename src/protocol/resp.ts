@@ -47,6 +47,9 @@ type Parsed = { value: RespValue; next: number } | undefined;
 export class RespParser {
   private buffer: Buffer = EMPTY;
 
+  /** @param inline accept plain-text inline commands; the AOF turns this off, as it holds none. */
+  constructor(private readonly inline = true) {}
+
   /** Appends a chunk and returns every value that is now complete, in order. */
   feed(chunk: Buffer): RespValue[] {
     this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
@@ -54,6 +57,9 @@ export class RespParser {
     const values: RespValue[] = [];
     let offset = 0;
     while (offset < this.buffer.length) {
+      if (!this.inline && this.buffer[offset] !== 0x2a) {
+        throw new RespProtocolError("expected '*'");
+      }
       const parsed = parseValue(this.buffer, offset);
       if (parsed === undefined) break; // incomplete frame: wait for more data
       values.push(parsed.value);
@@ -238,3 +244,14 @@ export const array = (value: RespValue[] | null): RespValue => ({ type: 'array',
 
 export const OK = simple('OK');
 export const NULL_BULK = bulk(null);
+
+/** A command must be an array of (non-null) bulk strings. Returns its argv, or null otherwise. */
+export function toArgv(frame: RespValue): Buffer[] | null {
+  if (frame.type !== 'array' || frame.value === null) return null;
+  const argv: Buffer[] = [];
+  for (const item of frame.value) {
+    if (item.type !== 'bulk' || item.value === null) return null;
+    argv.push(item.value);
+  }
+  return argv;
+}
