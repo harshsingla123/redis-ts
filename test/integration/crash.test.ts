@@ -35,13 +35,18 @@ async function startProcess(fsync: string): Promise<{ child: ChildProcess; port:
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   children.push(child);
-  let output = '';
-  for await (const chunk of child.stdout) {
-    output += String(chunk);
-    const match = /listening on port (\d+)/.exec(output);
-    if (match) return { child, port: Number(match[1]) };
-  }
-  throw new Error(`server exited before listening:\n${output}`);
+  // Keep reading stdout for the child's whole life: if the pipe closed, the server's next log line
+  // would fail with EPIPE and crash it (on Linux; Windows does not report it).
+  const port = await new Promise<number>((resolve, reject) => {
+    let output = '';
+    child.stdout.on('data', (chunk) => {
+      output += String(chunk);
+      const match = /listening on port (\d+)/.exec(output);
+      if (match) resolve(Number(match[1]));
+    });
+    child.on('exit', () => reject(new Error(`server exited before listening:\n${output}`)));
+  });
+  return { child, port };
 }
 
 async function kill(child: ChildProcess): Promise<void> {
