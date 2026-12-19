@@ -1010,6 +1010,13 @@
               </tr>
               <tr>
                 <td>
+                  <a href="../src/datatypes/deque.ts"><code>src/datatypes/deque.ts</code></a>
+                </td>
+                <td>Implements the ring-buffer deque that stores lists.</td>
+                <td>You want to understand LPUSH, LPOP, or LRANGE.</td>
+              </tr>
+              <tr>
+                <td>
                   <a href="../src/persistence/aof.ts"><code>src/persistence/aof.ts</code></a>
                 </td>
                 <td>
@@ -1061,6 +1068,14 @@
                 <td><code>test/diff/</code></td>
                 <td>Sends the same commands to this server and a real Redis instance.</td>
                 <td>You want to learn how compatibility is checked.</td>
+              </tr>
+              <tr>
+                <td><code>bench/</code></td>
+                <td>
+                  Runs <code>redis-benchmark</code> against real Redis and redis-ts, then profiles
+                  where redis-ts spends its CPU time.
+                </td>
+                <td>You want to measure speed or find a slow path.</td>
               </tr>
               <tr>
                 <td><code>docs/adr/</code></td>
@@ -1546,10 +1561,10 @@ hi\r\n        the 2 argument bytes, then the bulk terminator</code></pre>
               </tr>
               <tr>
                 <td>List</td>
-                <td><code>Buffer[]</code></td>
+                <td><code>Deque&lt;Buffer&gt;</code></td>
                 <td>
-                  LPUSH rebuilds the head in-place to avoid spreading a huge argument list onto the
-                  call stack; arrays make head operations O(n).
+                  A ring buffer, so pushing or popping at either end takes constant time however
+                  long the list is.
                 </td>
               </tr>
               <tr>
@@ -1572,6 +1587,27 @@ hi\r\n        the 2 argument bytes, then the bulk terminator</code></pre>
               </tr>
             </tbody>
           </table>
+          <h3>The list deque</h3>
+          <p>
+            A plain JavaScript array is fast at the end but slow at the front:
+            <code>unshift</code> and <code>shift</code> move every other element one place, so LPUSH
+            and LPOP on a long list took time proportional to its length. The benchmarks showed it,
+            at a few percent of Redis's speed on a 100,000-item list.
+            <a href="../src/datatypes/deque.ts"><code>Deque</code></a> fixes that with a ring
+            buffer: items sit in a fixed-size array, and <code>head</code> marks where the first one
+            is. Pushing to the front moves <code>head</code> back one slot instead of moving the
+            items, and positions wrap around the end of the array.
+          </p>
+          <pre><code>slots:  [ c | d | _ | _ | a | b ]    head = 4, length = 4: the list is a b c d
+pushFront(z) → head = 3:  [ c | d | _ | z | a | b ]</code></pre>
+          <p>
+            When the array is full, the items are copied in order into one twice the size, so pushes
+            cost constant time on average. When a list shrinks below a quarter of its capacity, it
+            halves, giving memory back. Popped slots are set to
+            <code>undefined</code> so the garbage collector can free the values.
+            <code>slice()</code> serves LRANGE, and iteration serves snapshots and the memory
+            estimate.
+          </p>
           <h3>Skip list mechanics</h3>
           <p>
             A skip list is a sorted bottom-level linked list with additional forward links that jump
@@ -2071,6 +2107,13 @@ Base:   HEAD -> [2, ben] -> [4, zoe] -> [6, ivy] -> [8, amy] -> [9, lee]
                 </td>
               </tr>
               <tr>
+                <td><code>test/unit/deque.test.ts</code></td>
+                <td>
+                  Deque pushes and pops at both ends, wrap-around, growing and shrinking, and
+                  slices, compared with a plain array.
+                </td>
+              </tr>
+              <tr>
                 <td><code>test/unit/aof.test.ts</code></td>
                 <td>
                   Rebuilding data types, filtering no-op writes, preserving TTL, truncating
@@ -2234,6 +2277,12 @@ npm run dev</code></pre>
             <code>npm start</code>. Use <code>docker compose up -d</code> to start the local
             reference Redis used by differential tests.
           </p>
+          <p>
+            <code>npm run bench</code>, after <code>docker compose up -d</code> and
+            <code>npm run build</code>, compares throughput with real Redis per command, with and
+            without pipelining, and prints a CPU profile of redis-ts. The README has the latest
+            numbers. The list deque in section 8 came from that profile.
+          </p>
         </section>
 
         <section id="limits">
@@ -2252,10 +2301,9 @@ npm run dev</code></pre>
           </p>
           <p>
             Some implementation choices favor learning and clarity. AOF append is synchronous; a
-            full snapshot is materialized in memory; lists use JavaScript arrays; inline mode splits
-            plain text on whitespace; and slow replicas do not yet have a bounded pending-output
-            buffer. These choices matter when evaluating performance or interoperability outside the
-            tested subset.
+            full snapshot is materialized in memory; inline mode splits plain text on whitespace;
+            and slow replicas do not yet have a bounded pending-output buffer. These choices matter
+            when evaluating performance or interoperability outside the tested subset.
           </p>
           <div class="callout">
             <strong>Compatibility boundary:</strong> support for one command does not mean every
