@@ -318,3 +318,83 @@ describe('WRONGTYPE', () => {
     expect(run('DEL', 's')).toEqual(integer(1));
   });
 });
+
+describe('sorted sets', () => {
+  beforeEach(() => {
+    run('ZADD', 'z', '3', 'c', '1', 'a', '2', 'b');
+  });
+
+  it('ZADD counts new members and moves existing ones', () => {
+    expect(run('ZADD', 'z', '10', 'a', '4', 'd')).toEqual(integer(1));
+    expect(run('ZRANGE', 'z', '0', '-1')).toEqual(bulks('b', 'c', 'd', 'a'));
+    expect(run('ZCARD', 'z')).toEqual(integer(4));
+  });
+
+  it('orders equal scores by member', () => {
+    run('ZADD', 'tie', '1', 'y', '1', 'x', '0', 'z');
+    expect(run('ZRANGE', 'tie', '0', '-1')).toEqual(bulks('z', 'x', 'y'));
+  });
+
+  it('ZADD refuses bad scores and a score without a member, changing nothing', () => {
+    expect(run('ZADD', 'z', '5', 'e', 'nan', 'f')).toEqual(error('ERR value is not a valid float'));
+    expect(run('ZADD', 'z', '1e400', 'e')).toEqual(error('ERR value is not a valid float'));
+    expect(run('ZADD', 'z', '5', 'e', '6')).toEqual(error('ERR syntax error'));
+    expect(run('ZCARD', 'z')).toEqual(integer(3));
+  });
+
+  it('accepts decimal, exponent and infinite scores', () => {
+    run('ZADD', 'z', '-inf', 'lo', '+inf', 'hi', '1.5', 'x', '2e0', 'y');
+    expect(run('ZRANGE', 'z', '0', '-1', 'WITHSCORES')).toEqual(
+      bulks('lo', '-inf', 'a', '1', 'x', '1.5', 'b', '2', 'y', '2', 'c', '3', 'hi', 'inf'),
+    );
+  });
+
+  it('ZSCORE, ZRANK and ZINCRBY', () => {
+    expect(run('ZSCORE', 'z', 'b')).toEqual(bulk('2'));
+    expect(run('ZSCORE', 'z', 'nope')).toEqual(NULL_BULK);
+    expect(run('ZRANK', 'z', 'c')).toEqual(integer(2));
+    expect(run('ZRANK', 'z', 'nope')).toEqual(NULL_BULK);
+    expect(run('ZINCRBY', 'z', '2.5', 'a')).toEqual(bulk('3.5'));
+    expect(run('ZRANK', 'z', 'a')).toEqual(integer(2));
+    expect(run('ZINCRBY', 'new', '5', 'm')).toEqual(bulk('5'));
+    run('ZADD', 'z', 'inf', 'top');
+    expect(run('ZINCRBY', 'z', '-inf', 'top')).toEqual(
+      error('ERR resulting score is not a number (NaN)'),
+    );
+    expect(run('ZSCORE', 'z', 'top')).toEqual(bulk('inf'));
+  });
+
+  it('ZRANGE uses LRANGE index rules and checks its options', () => {
+    expect(run('ZRANGE', 'z', '-2', '-1', 'withscores')).toEqual(bulks('b', '2', 'c', '3'));
+    expect(run('ZRANGE', 'z', '5', '9')).toEqual(bulks());
+    expect(run('ZRANGE', 'missing', '0', '-1')).toEqual(bulks());
+    expect(run('ZRANGE', 'z', '0', '-1', 'REV')).toEqual(error('ERR syntax error'));
+    expect(run('ZRANGE', 'z', 'x', '1')).toEqual(
+      error('ERR value is not an integer or out of range'),
+    );
+  });
+
+  it('ZRANGEBYSCORE handles inclusive, exclusive and infinite bounds', () => {
+    expect(run('ZRANGEBYSCORE', 'z', '2', '3')).toEqual(bulks('b', 'c'));
+    expect(run('ZRANGEBYSCORE', 'z', '(1', '(3')).toEqual(bulks('b'));
+    expect(run('ZRANGEBYSCORE', 'z', '-inf', '+inf', 'WITHSCORES')).toEqual(
+      bulks('a', '1', 'b', '2', 'c', '3'),
+    );
+    expect(run('ZRANGEBYSCORE', 'z', '3', '1')).toEqual(bulks());
+    expect(run('ZRANGEBYSCORE', 'z', 'x', '1')).toEqual(error('ERR min or max is not a float'));
+  });
+
+  it('ZREM removes members and deletes the emptied key; types are checked', () => {
+    expect(run('ZREM', 'z', 'a', 'nope', 'b')).toEqual(integer(2));
+    expect(run('ZREM', 'z', 'c')).toEqual(integer(1));
+    expect(run('EXISTS', 'z')).toEqual(integer(0));
+    run('SADD', 's', 'm');
+    expect(run('ZADD', 's', '1', 'm')).toEqual(
+      error('WRONGTYPE Operation against a key holding the wrong kind of value'),
+    );
+    run('ZADD', 'z2', '1', 'm');
+    expect(run('SMEMBERS', 'z2')).toEqual(
+      error('WRONGTYPE Operation against a key holding the wrong kind of value'),
+    );
+  });
+});

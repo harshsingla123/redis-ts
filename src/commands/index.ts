@@ -8,6 +8,7 @@ import {
   simple,
   type RespValue,
 } from '../protocol/resp.js';
+import { SortedSet } from '../datatypes/skiplist.js';
 import type { Keyspace } from '../store/keyspace.js';
 
 /**
@@ -96,11 +97,8 @@ const commandList: Command[] = [
       const stop = parseInt64(argv[3] as Buffer);
       if (start === null || stop === null) return NOT_AN_INTEGER;
       const list = lookup<List>(db, key(argv[1]), Array) ?? [];
-      // Negative indexes count from the end; out-of-range indexes are clamped, as in Redis.
-      const n = list.length;
-      const from = Math.max(0, start < 0n ? Number(start) + n : Number(start));
-      const to = stop < 0n ? Number(stop) + n : Number(stop);
-      return array(to < 0 ? [] : list.slice(from, to + 1).map(bulk));
+      const range = indexRange(start, stop, list.length);
+      return array(range ? list.slice(range[0], range[1] + 1).map(bulk) : []);
     },
   },
 
@@ -199,6 +197,100 @@ const commandList: Command[] = [
     arity: 2,
     handler: (argv, db) => integer(lookup<StringSet>(db, key(argv[1]), Set)?.size ?? 0),
   },
+
+  // Sorted sets -------------------------------------------------------------------------------
+  {
+    name: 'zadd',
+    arity: -4,
+    handler: (argv, db) => {
+      if (argv.length % 2 !== 0) return error('ERR syntax error'); // score without a member
+      // Every score is checked before anything is added, so a bad one changes nothing.
+      const pairs: Array<[score: number, member: string]> = [];
+      for (let i = 2; i < argv.length; i += 2) {
+        const score = parseScore(argv[i] as Buffer);
+        if (score === null) return NOT_A_FLOAT;
+        pairs.push([score, key(argv[i + 1])]);
+      }
+      const zset = lookupOrCreate<SortedSet>(db, key(argv[1]), SortedSet);
+      return integer(pairs.filter(([score, member]) => zset.add(member, score)).length);
+    },
+  },
+  {
+    name: 'zincrby',
+    arity: 4,
+    handler: (argv, db) => {
+      const increment = parseScore(argv[2] as Buffer);
+      if (increment === null) return NOT_A_FLOAT;
+      const zset = lookupOrCreate<SortedSet>(db, key(argv[1]), SortedSet);
+      const member = key(argv[3]);
+      const score = (zset.score(member) ?? 0) + increment;
+      // Only inf + -inf gets here, so the set already exists and is left unchanged.
+      if (Number.isNaN(score)) return error('ERR resulting score is not a number (NaN)');
+      zset.add(member, score);
+      return bulk(formatScore(score));
+    },
+  },
+  {
+    name: 'zrem',
+    arity: -3,
+    handler: (argv, db) => {
+      const k = key(argv[1]);
+      const zset = lookup<SortedSet>(db, k, SortedSet);
+      if (zset === undefined) return integer(0);
+      const removed = argv.slice(2).filter((m) => zset.remove(key(m))).length;
+      if (zset.size === 0) db.delete(k);
+      return integer(removed);
+    },
+  },
+  {
+    name: 'zscore',
+    arity: 3,
+    handler: (argv, db) => {
+      const score = lookup<SortedSet>(db, key(argv[1]), SortedSet)?.score(key(argv[2]));
+      return score === undefined ? NULL_BULK : bulk(formatScore(score));
+    },
+  },
+  {
+    name: 'zcard',
+    arity: 2,
+    handler: (argv, db) => integer(lookup<SortedSet>(db, key(argv[1]), SortedSet)?.size ?? 0),
+  },
+  {
+    name: 'zrank',
+    arity: 3,
+    handler: (argv, db) => {
+      const rank = lookup<SortedSet>(db, key(argv[1]), SortedSet)?.rank(key(argv[2]));
+      return rank === undefined ? NULL_BULK : integer(rank);
+    },
+  },
+  {
+    name: 'zrange',
+    arity: -4,
+    handler: (argv, db) => {
+      const withScores = withScoresOption(argv);
+      if (withScores === null) return error('ERR syntax error');
+      const start = parseInt64(argv[2] as Buffer);
+      const stop = parseInt64(argv[3] as Buffer);
+      if (start === null || stop === null) return NOT_AN_INTEGER;
+      const zset = lookup<SortedSet>(db, key(argv[1]), SortedSet);
+      const range = zset && indexRange(start, stop, zset.size);
+      return entries(range ? zset.rangeByRank(range[0], range[1]) : [], withScores);
+    },
+  },
+  {
+    name: 'zrangebyscore',
+    arity: -4,
+    handler: (argv, db) => {
+      const withScores = withScoresOption(argv);
+      if (withScores === null) return error('ERR syntax error');
+      const min = parseBound(argv[2] as Buffer);
+      const max = parseBound(argv[3] as Buffer);
+      if (min === null || max === null) return error('ERR min or max is not a float');
+      const zset = lookup<SortedSet>(db, key(argv[1]), SortedSet);
+      const found = zset?.rangeByScore(min.value, max.value, min.exclusive, max.exclusive);
+      return entries(found ?? [], withScores);
+    },
+  },
 ];
 
 /** Command table, keyed by lower-case command name. */
@@ -230,7 +322,8 @@ export function dispatch(argv: Buffer[], db: Keyspace): RespValue {
 
 /*
  * Value types are told apart by their JavaScript class:
- *   string = Buffer, list = Buffer[], hash = Map<field, Buffer>, set = Set<member>.
+ *   string = Buffer, list = Buffer[], hash = Map<field, Buffer>, set = Set<member>,
+ *   sorted set = SortedSet.
  * Hash fields and set members are binary-safe latin1 strings, like keys (see `key`).
  */
 type List = Buffer[];
@@ -299,6 +392,58 @@ function pop(name: 'lpop' | 'rpop'): CommandHandler {
     if (list.length === 0) db.delete(k); // Redis never keeps an empty list
     return count === undefined ? bulk(taken[0] as Buffer) : array(taken.map(bulk));
   };
+}
+
+/**
+ * Redis' index rules for LRANGE and ZRANGE: negative indexes count from the end, then both ends are
+ * clamped to the collection. Returns null when the range is empty.
+ */
+function indexRange(start: bigint, stop: bigint, length: number): [number, number] | null {
+  const from = Math.max(0, start < 0n ? Number(start) + length : Number(start));
+  const to = Math.min(length - 1, stop < 0n ? Number(stop) + length : Number(stop));
+  return from > to ? null : [from, to];
+}
+
+const NOT_A_FLOAT = error('ERR value is not a valid float');
+
+/** Parses a score as Redis does: decimal or exponent notation, or inf / +inf / -inf. No NaN. */
+function parseScore(bytes: Buffer): number | null {
+  const text = bytes.toString('latin1');
+  if (/^[+-]?inf(inity)?$/i.test(text)) return text.startsWith('-') ? -Infinity : Infinity;
+  if (!/^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/.test(text)) return null;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : null; // 1e400 overflows; Redis refuses it too
+}
+
+/** A ZRANGEBYSCORE bound: a score, with a `(` in front to leave that score out. */
+function parseBound(bytes: Buffer): { value: number; exclusive: boolean } | null {
+  const exclusive = bytes[0] === 0x28; // '('
+  const value = parseScore(exclusive ? bytes.subarray(1) : bytes);
+  return value === null ? null : { value, exclusive };
+}
+
+/** Scores are sent as bulk strings; Redis spells infinity `inf`. */
+function formatScore(score: number): string {
+  if (score === Infinity) return 'inf';
+  if (score === -Infinity) return '-inf';
+  return String(score);
+}
+
+/** ZRANGE and ZRANGEBYSCORE accept only WITHSCORES after their 3 arguments. Null = syntax error. */
+function withScoresOption(argv: Buffer[]): boolean | null {
+  if (argv.length === 4) return false;
+  return argv.length === 5 && (argv[4] as Buffer).toString().toLowerCase() === 'withscores'
+    ? true
+    : null;
+}
+
+/** Members, or member, score, member, score... with WITHSCORES. */
+function entries(found: Array<[member: string, score: number]>, withScores: boolean): RespValue {
+  return array(
+    found.flatMap(([member, score]) =>
+      withScores ? [bulk(fromKey(member)), bulk(formatScore(score))] : [bulk(fromKey(member))],
+    ),
+  );
 }
 
 const NOT_AN_INTEGER = error('ERR value is not an integer or out of range');

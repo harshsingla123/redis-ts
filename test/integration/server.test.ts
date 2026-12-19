@@ -77,3 +77,16 @@ describe('string commands over TCP', () => {
     expect(reply).toBe('+OK\r\n$5\r\nhello\r\n+OK\r\n:9223372036854775807\r\n');
   });
 });
+
+describe('sorted sets over TCP', () => {
+  it('ZADD then ZRANGE WITHSCORES', async () => {
+    const reply = await exchange(
+      [
+        '*6\r\n$4\r\nZADD\r\n$5\r\nboard\r\n$2\r\n50\r\n$3\r\nann\r\n$3\r\n7.5\r\n$3\r\nbob\r\n' +
+          '*5\r\n$6\r\nZRANGE\r\n$5\r\nboard\r\n$1\r\n0\r\n$2\r\n-1\r\n$10\r\nWITHSCORES\r\n',
+      ],
+      43,
+    );
+    expect(reply).toBe(':2\r\n*4\r\n$3\r\nbob\r\n$3\r\n7.5\r\n$3\r\nann\r\n$2\r\n50\r\n');
+  });
+});
