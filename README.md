@@ -16,7 +16,7 @@ replication. It is tested against real Redis to check compatibility.
 
 ## Getting started
 
-Requires Node.js 20.19 or newer.
+Requires Node.js 22.12 or newer.
 
 ```sh
 npm install
