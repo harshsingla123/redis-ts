@@ -1,4 +1,5 @@
 import { formatScore } from '../commands/index.js';
+import { Deque } from '../datatypes/deque.js';
 import { SortedSet } from '../datatypes/skiplist.js';
 import type { Keyspace } from '../store/keyspace.js';
 
@@ -23,8 +24,8 @@ export function snapshot(db: Keyspace): Buffer[][] {
     const k = bytes(key);
     if (Buffer.isBuffer(value)) {
       commands.push([Buffer.from('SET'), k, value]);
-    } else if (Array.isArray(value)) {
-      add('RPUSH', k, value as Buffer[]);
+    } else if (value instanceof Deque) {
+      add('RPUSH', k, [...(value as Deque<Buffer>)]);
     } else if (value instanceof Map) {
       add(
         'HSET',

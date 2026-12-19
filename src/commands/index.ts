@@ -8,6 +8,7 @@ import {
   simple,
   type RespValue,
 } from '../protocol/resp.js';
+import { Deque } from '../datatypes/deque.js';
 import { SortedSet } from '../datatypes/skiplist.js';
 import type { Keyspace } from '../store/keyspace.js';
 
@@ -110,7 +111,7 @@ const commandList: Command[] = [
   {
     name: 'llen',
     arity: 2,
-    handler: (argv, db) => integer(lookup<List>(db, key(argv[1]), Array)?.length ?? 0),
+    handler: (argv, db) => integer(lookup<List>(db, key(argv[1]), Deque)?.length ?? 0),
   },
   {
     name: 'lrange',
@@ -119,8 +120,8 @@ const commandList: Command[] = [
       const start = parseInt64(argv[2] as Buffer);
       const stop = parseInt64(argv[3] as Buffer);
       if (start === null || stop === null) return NOT_AN_INTEGER;
-      const list = lookup<List>(db, key(argv[1]), Array) ?? [];
-      const range = indexRange(start, stop, list.length);
+      const list = lookup<List>(db, key(argv[1]), Deque);
+      const range = list && indexRange(start, stop, list.length);
       return array(range ? list.slice(range[0], range[1] + 1).map(bulk) : []);
     },
   },
@@ -409,11 +410,11 @@ export function aofEntries(argv: Buffer[], reply: RespValue, db: Keyspace): Buff
 
 /*
  * Value types are told apart by their JavaScript class:
- *   string = Buffer, list = Buffer[], hash = Map<field, Buffer>, set = Set<member>,
+ *   string = Buffer, list = Deque<Buffer>, hash = Map<field, Buffer>, set = Set<member>,
  *   sorted set = SortedSet.
  * Hash fields and set members are binary-safe latin1 strings, like keys (see `key`).
  */
-type List = Buffer[];
+type List = Deque<Buffer>;
 type Hash = Map<string, Buffer>;
 type StringSet = Set<string>;
 
@@ -479,18 +480,12 @@ function ttl(msPerUnit: number): CommandHandler {
 /** LPUSH / RPUSH key element [element ...]: returns the new length. */
 function push(atHead: boolean): CommandHandler {
   return (argv, db) => {
-    const list = lookupOrCreate<List>(db, key(argv[1]), Array);
+    const list = lookupOrCreate<List>(db, key(argv[1]), Deque);
     db.touch(key(argv[1]));
-    const items = argv.slice(2);
-    if (atHead) {
-      // LPUSH a b c leaves c first. unshift is one native memory move (a rebuild in JS was 50x
-      // slower under load); chunked, because unshift(...items) overflows the stack for a huge argv.
-      // shortcut: still O(n) per LPUSH/LPOP on long lists; use a deque if benchmarks demand it.
-      for (let i = 0; i < items.length; i += 10_000) {
-        list.unshift(...items.slice(i, i + 10_000).reverse());
-      }
-    } else {
-      for (const item of items) list.push(item);
+    // LPUSH a b c leaves c first: each element goes in front of the one before.
+    for (const item of argv.slice(2)) {
+      if (atHead) list.pushFront(item);
+      else list.pushBack(item);
     }
     return integer(list.length);
   };
@@ -507,13 +502,14 @@ function pop(name: 'lpop' | 'rpop'): CommandHandler {
       count = Number(n);
     }
     const k = key(argv[1]);
-    const list = lookup<List>(db, k, Array);
+    const list = lookup<List>(db, k, Deque);
     if (list === undefined) return count === undefined ? NULL_BULK : array(null);
 
-    const taken =
-      name === 'lpop'
-        ? list.splice(0, count ?? 1)
-        : list.splice(Math.max(0, list.length - (count ?? 1))).reverse();
+    // RPOP with a count returns the last element first, as Redis does.
+    const taken: Buffer[] = [];
+    while (taken.length < (count ?? 1) && list.length > 0) {
+      taken.push((name === 'lpop' ? list.popFront() : list.popBack()) as Buffer);
+    }
     if (taken.length > 0) db.touch(k);
     if (list.length === 0) db.delete(k); // Redis never keeps an empty list
     return count === undefined ? bulk(taken[0] as Buffer) : array(taken.map(bulk));

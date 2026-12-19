@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { Deque } from '../../src/datatypes/deque.js';
 import { Keyspace, Watch } from '../../src/store/keyspace.js';
 import { parseBytes, sizeOf, type EvictionPolicy } from '../../src/store/memory.js';
 
@@ -34,10 +35,10 @@ describe('memory accounting', () => {
     const afterString = db.usedMemory;
     expect(afterString).toBe(sizeOf('s', value(1000)));
 
-    const list: Buffer[] = [];
+    const list = new Deque<Buffer>();
     db.set('l', list);
     for (let i = 0; i < 100; i++) {
-      list.push(value(50)); // as RPUSH does: changed in place, then touched
+      list.pushBack(value(50)); // as RPUSH does: changed in place, then touched
       db.touch('l');
     }
     expect(db.usedMemory).toBe(afterString + sizeOf('l', list));

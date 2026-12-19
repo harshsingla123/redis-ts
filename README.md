@@ -105,17 +105,21 @@ real Redis and redis-ts, 50 clients and 50,000 requests per command, without and
 then prints where redis-ts spent its CPU time, from a `--cpu-prof` profile. One run on a Windows
 laptop, with Docker Desktop, pipelining 16 commands, so the network matters less:
 
-| Command                       |   Redis ops/s | redis-ts ops/s | redis-ts / Redis |
-| ----------------------------- | ------------: | -------------: | ---------------: |
-| GET                           |        80,000 |         43,103 |              54% |
-| SET                           |        77,519 |         34,746 |              45% |
-| SADD / HSET / ZADD            | 29,551–46,468 |  37,147–38,971 |          84–128% |
-| LPUSH / LPOP (100k-item list) | 74,850–83,333 |    4,942–6,702 |             7–8% |
+| Command            | Redis ops/s | redis-ts ops/s | redis-ts / Redis |
+| ------------------ | ----------: | -------------: | ---------------: |
+| GET                |      67,114 |         38,760 |              58% |
+| SET                |      82,237 |         18,546 |              23% |
+| SADD / HSET / ZADD |      47–50k |         31–36k |           61–76% |
+| LPUSH / RPUSH      |      41–67k |            34k |           51–84% |
+| LPOP / RPOP        |      30–32k |         37–38k |         118–126% |
 
-Without pipelining, Docker's network dominates and both servers run at a few thousand ops/s. The
-profile found `LPUSH` rebuilding the whole list in JavaScript on every call; a native `unshift` made
-it about 10 times faster, but lists are still arrays, so commands at the head of a long list stay
-O(n). Next in the profile is socket writing (`writeBuffer`, about 28%).
+Numbers move by up to 2x between runs on this laptop, so read them as rough sizes. Without
+pipelining, Docker's network dominates and both servers run at a few thousand ops/s.
+
+The profile led to one fix: lists were JavaScript arrays, so `LPUSH` and `LPOP` moved every element
+of the list on each call and ran at 1–8% of Redis' speed on a 100,000-item list. Lists are now a
+ring-buffer deque (`src/datatypes/deque.ts`), where both ends take constant time. Most CPU time now
+goes to writing replies to the socket (`writeBuffer`, about 37%).
 
 ### Differential tests
 
@@ -158,6 +162,7 @@ src/                         server implementation
     memory.ts                size estimates and eviction policies for maxmemory
   datatypes/
     skiplist.ts              sorted-set ordering and rank lookup
+    deque.ts                 lists: constant-time push and pop at both ends
   persistence/
     aof.ts                   append-only file writing and replay
   info.ts                    INFO sections and fields

@@ -1,3 +1,4 @@
+import { Deque } from '../datatypes/deque.js';
 import { SortedSet } from '../datatypes/skiplist.js';
 
 /*
@@ -29,7 +30,9 @@ export function sizeOf(key: string, value: unknown): number {
 
 function valueSize(value: unknown): number {
   if (Buffer.isBuffer(value)) return value.length;
-  if (Array.isArray(value)) return estimate(value.length, value as Buffer[], (b) => b.length);
+  if (value instanceof Deque) {
+    return estimate(value.length, value as Deque<Buffer>, (b) => b.length);
+  }
   if (value instanceof Map) {
     return estimate(value.size, value as Map<string, Buffer>, ([f, v]) => f.length + v.length);
   }
