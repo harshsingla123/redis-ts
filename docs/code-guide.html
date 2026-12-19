@@ -849,10 +849,13 @@
         <a href="#types">8. Data types</a>
         <a href="#aof">9. Persistence</a>
         <a href="#replication">10. Replication</a>
-        <a href="#tests">11. Tests</a>
-        <a href="#run">12. Run and configure</a>
-        <a href="#limits">13. Scope and limitations</a>
-        <a href="#reading">14. Reading path</a>
+        <a href="#pubsub">11. Pub/sub</a>
+        <a href="#memory">12. Memory limits and eviction</a>
+        <a href="#info">13. INFO</a>
+        <a href="#tests">14. Tests</a>
+        <a href="#run">15. Run and configure</a>
+        <a href="#limits">16. Scope and limitations</a>
+        <a href="#reading">17. Reading path</a>
       </nav>
 
       <main>
@@ -861,12 +864,14 @@
           <h1>How redis-ts works</h1>
           <p class="subtitle">
             A practical, step-by-step explanation of the TypeScript Redis-compatible server: from
-            incoming TCP bytes to stored data, durable writes, replica streams, and tests.
+            incoming TCP bytes to stored data, durable writes, replica streams, messaging, memory
+            limits, and tests.
           </p>
           <div class="meta" aria-label="Topics">
             <span class="tag">TypeScript</span><span class="tag">Node.js</span
             ><span class="tag">RESP2</span><span class="tag">Storage</span
-            ><span class="tag">AOF</span><span class="tag">Replication</span>
+            ><span class="tag">AOF</span><span class="tag">Replication</span
+            ><span class="tag">Pub/sub</span><span class="tag">Eviction</span>
           </div>
         </header>
 
@@ -906,10 +911,11 @@
           </p>
           <p>
             Its main pieces are a streaming protocol parser, a command dispatcher, a typed keyspace,
-            a skip-list sorted set, an optional append-only file (AOF), and primary/replica
-            replication. The project uses Node's event loop. A command handler runs synchronously
-            from beginning to end, so two client commands do not interleave while one is changing
-            data.
+            a skip-list sorted set, an optional append-only file (AOF), primary/replica replication,
+            publish/subscribe messaging, an optional memory limit with eviction policies, and an
+            <code>INFO</code> report. The project uses Node's event loop. A command handler runs
+            synchronously from beginning to end, so two client commands do not interleave while one
+            is changing data.
           </p>
           <div class="callout">
             <strong>One-sentence model:</strong> parse a command, validate it, run its handler
@@ -963,10 +969,37 @@
                   <a href="../src/store/keyspace.ts"><code>src/store/keyspace.ts</code></a>
                 </td>
                 <td>
-                  Stores keys, tracks expiration, sweeps expired keys, and notifies transactions
-                  watching keys.
+                  Stores keys, tracks expiration, sweeps expired keys, evicts keys over the memory
+                  limit, and notifies transactions watching keys.
                 </td>
                 <td>You want to understand reads, TTL behavior, or WATCH invalidation.</td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="../src/store/memory.ts"><code>src/store/memory.ts</code></a>
+                </td>
+                <td>
+                  Estimates each key's size, lists the eviction policies, and parses sizes such as
+                  <code>100mb</code>.
+                </td>
+                <td>You want to understand maxmemory or how used memory is counted.</td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="../src/pubsub/pubsub.ts"><code>src/pubsub/pubsub.ts</code></a>
+                </td>
+                <td>
+                  Tracks channel and pattern subscribers, delivers published messages, and matches
+                  glob patterns the way Redis does.
+                </td>
+                <td>You want to understand SUBSCRIBE, PSUBSCRIBE, or PUBLISH.</td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="../src/info.ts"><code>src/info.ts</code></a>
+                </td>
+                <td>Formats the server's state as the sectioned text that INFO returns.</td>
+                <td>You want to see what INFO reports and where each number comes from.</td>
               </tr>
               <tr>
                 <td>
@@ -1080,8 +1113,10 @@
               lower case.
             </li>
             <li>
-              <strong>Server-specific routing runs.</strong> Replication commands, transactions, and
-              replica read-only checks are handled before ordinary commands.
+              <strong>Server-specific routing runs.</strong> If a memory limit is set, keys are
+              evicted first, and a command that adds data is refused with <code>OOM</code> when
+              eviction cannot get under the limit. Replication commands, transactions, pub/sub,
+              INFO, and replica read-only checks are then handled before ordinary commands.
             </li>
             <li>
               <strong>Command validation and execution.</strong> <code>checkCommand()</code> checks
@@ -1252,16 +1287,18 @@ hi\r\n        the 2 argument bytes, then the bulk terminator</code></pre>
           <h2>5. TCP server, client state, and transactions</h2>
           <h3>Starting the server</h3>
           <p>
-            <code>startServer(options)</code> constructs a <code>Keyspace</code>, a pending-write
-            batch, optional AOF replay, and a <code>Replication</code> object. It then registers a
-            TCP connection handler. On shutdown, it clears the expiry timer and closes replication
-            and persistence resources.
+            <code>startServer(options)</code> constructs a <code>Keyspace</code> (with its memory
+            limit and eviction policy), a <code>PubSub</code>, a pending-write batch, optional AOF
+            replay, and a <code>Replication</code> object. It then registers a TCP connection
+            handler. On shutdown, it clears the expiry timer and closes replication and persistence
+            resources.
           </p>
           <p>
             The <code>pending</code> list batches write commands. The keyspace's
-            <code>onExpire</code> callback adds a <code>DEL</code> to that list.
-            <code>flush()</code> drains the batch, appends it to the AOF if enabled, then feeds
-            replication. For client traffic the flush happens before sending the reply.
+            <code>onExpire</code> callback, called for expired and evicted keys, adds a
+            <code>DEL</code> to that list. <code>flush()</code> drains the batch, appends it to the
+            AOF if enabled, then feeds replication. For client traffic the flush happens before
+            sending the reply.
           </p>
           <h3>Per-client transaction state</h3>
           <p>
@@ -1306,10 +1343,13 @@ hi\r\n        the 2 argument bytes, then the bulk terminator</code></pre>
         <section id="commands">
           <h2>6. Command table and handlers</h2>
           <p>
-            The command registry is a list of objects with a lower-case name, arity, optional write
-            flag, and handler. A positive arity means the exact number of arguments including the
-            command name. A negative arity means at least the absolute value: for example,
-            <code>LPUSH</code> needs a command name, key, and one or more values.
+            The command registry is a list of objects with a lower-case name, arity, optional
+            <code>write</code> and <code>denyoom</code> flags, and handler. <code>write</code> marks
+            commands a read-only replica rejects; <code>denyoom</code> marks commands that can add
+            data, which are refused when the server is over its memory limit. A positive arity means
+            the exact number of arguments including the command name. A negative arity means at
+            least the absolute value: for example, <code>LPUSH</code> needs a command name, key, and
+            one or more values.
           </p>
           <p>
             <code>checkCommand()</code> finds an unknown command or wrong-arity error. Server-owned
@@ -1366,6 +1406,16 @@ hi\r\n        the 2 argument bytes, then the bulk terminator</code></pre>
                   <code>ZADD</code>, <code>ZINCRBY</code>, <code>ZREM</code>, <code>ZSCORE</code>,
                   <code>ZCARD</code>, <code>ZRANK</code>, <code>ZRANGE</code>,
                   <code>ZRANGEBYSCORE</code>
+                </td>
+              </tr>
+              <tr>
+                <td>Handled by <code>server.ts</code> (arity in <code>SERVER_ARITY</code>)</td>
+                <td>
+                  <code>MULTI</code>, <code>EXEC</code>, <code>DISCARD</code>, <code>WATCH</code>,
+                  <code>UNWATCH</code>, <code>SUBSCRIBE</code>, <code>UNSUBSCRIBE</code>,
+                  <code>PSUBSCRIBE</code>, <code>PUNSUBSCRIBE</code>, <code>PUBLISH</code>,
+                  <code>PUBSUB</code>, <code>INFO</code>, <code>REPLICAOF</code>, <code>ROLE</code>,
+                  <code>REPLCONF</code>, <code>PSYNC</code>
                 </td>
               </tr>
             </tbody>
@@ -1731,8 +1781,248 @@ Base:   HEAD -> [2, ben] -> [4, zoe] -> [6, ivy] -> [8, amy] -> [9, lee]
           </p>
         </section>
 
+        <section id="pubsub">
+          <h2>11. Publish/subscribe messaging</h2>
+          <p>
+            Pub/sub sends a message to whoever is subscribed at that moment. Nothing is stored: a
+            client that subscribes later never sees earlier messages, and messages never touch the
+            keyspace, the AOF, or the replication stream.
+            <a href="../src/pubsub/pubsub.ts"><code>PubSub</code></a> is one shared object, created
+            in <code>startServer()</code> beside the keyspace.
+          </p>
+          <h3>Two indexes, kept in step</h3>
+          <p>
+            <code>PubSub</code> keeps two maps, one for exact channel names and one for patterns,
+            each from a name to the set of subscribers. Each connection has a
+            <code>Subscriber</code> object holding its own <code>channels</code> and
+            <code>patterns</code> sets plus a <code>deliver()</code> function that writes an encoded
+            message to its socket. <code>subscribe()</code> and <code>unsubscribe()</code> update
+            both sides at once, and drop a channel from the shared map when its last subscriber
+            leaves. That is why <code>PUBSUB CHANNELS</code> only lists channels that have
+            subscribers.
+          </p>
+          <h3>Publishing</h3>
+          <p>
+            <code>publish()</code> looks up the exact channel in one map lookup and sends each
+            subscriber a <code>message</code> array: <code>["message", channel, payload]</code>. It
+            then tests every subscribed pattern with <code>globMatch()</code> and sends a
+            <code>pmessage</code> array, which also names the pattern that matched. The integer
+            reply to PUBLISH counts deliveries, so a client subscribed both to a channel and to a
+            matching pattern counts twice, as in Redis.
+          </p>
+          <div class="memory-card">
+            <h4>Trace a message</h4>
+            <p>
+              Client A runs <code>SUBSCRIBE news</code>; client B runs <code>PSUBSCRIBE n*</code>.
+              Client C runs <code>PUBLISH news hi</code>. A receives <code>message news hi</code>, B
+              receives <code>pmessage n* news hi</code>, and C gets the integer <code>2</code>. Both
+              deliveries are socket writes made while C's command runs.
+            </p>
+          </div>
+          <h3>Glob patterns</h3>
+          <p>
+            <code>globMatch()</code> is a port of Redis's <code>stringmatchlen</code>, so the edge
+            cases agree: <code>*</code>, <code>?</code>, character classes such as
+            <code>[abc]</code> and <code>[^a-z]</code>, and backslash escapes. A
+            <code>giveUp</code> flag stops a pattern with many stars from retrying positions that
+            have already failed, and a nesting limit guards against very deep recursion.
+          </p>
+          <h3>Subscribed mode on a connection</h3>
+          <p>
+            A connection with at least one subscription is in subscribed mode. In
+            <code>server.ts</code>, <code>run()</code> then allows only SUBSCRIBE, UNSUBSCRIBE,
+            PSUBSCRIBE, PUNSUBSCRIBE, and PING (the <code>SUBSCRIBED_OK</code> set); anything else
+            gets the same error Redis gives. PING replies with a <code>pong</code> array instead of
+            <code>+PONG</code>, because a subscribed RESP2 client expects arrays. SUBSCRIBE returns
+            one reply per channel, each carrying the connection's new subscription count; an
+            UNSUBSCRIBE with no names leaves every channel. When the socket closes, every
+            subscription is removed so the shared maps do not keep a dead client.
+          </p>
+          <p>
+            <code>PUBSUB CHANNELS [pattern]</code>, <code>PUBSUB NUMSUB [channel ...]</code>, and
+            <code>PUBSUB NUMPAT</code> are answered by <code>pubsubCommand()</code> from the same
+            maps. Channel and pattern names are latin1 strings, like keys, so any bytes work.
+          </p>
+        </section>
+
+        <section id="memory">
+          <h2>12. Memory limits and eviction</h2>
+          <p>
+            With <code>maxmemory</code> set, the server keeps its data under a byte limit by
+            deleting keys, as Redis does. The limit and the policy live on the keyspace
+            (<code>db.maxmemory</code>, <code>db.policy</code>); <code>0</code> means no limit,
+            which is the default.
+          </p>
+          <h3>Estimating used memory</h3>
+          <p>
+            Redis counts the bytes its allocator hands out. A JavaScript program cannot see that per
+            key, and the heap only shrinks when the garbage collector runs, so
+            <a href="../src/store/memory.ts"><code>memory.ts</code></a> estimates instead.
+            <code>sizeOf()</code> adds a fixed per-key overhead to the key's length and the value's
+            size. A string is its byte length. For a list, hash, set, or sorted set it measures the
+            first 16 elements, takes their average plus a per-element overhead, and multiplies by
+            the element count, so measuring a large collection stays O(1).
+          </p>
+          <p>
+            The keyspace does not re-measure on every write. <code>touch()</code> and deletions add
+            the key to a <code>resized</code> set. When <code>usedMemory</code> is read, it measures
+            just those keys again and adjusts a running total, so a read costs the number of keys
+            changed since the last read, not the size of the dataset.
+          </p>
+          <h3>When eviction runs</h3>
+          <p>
+            Before each command, <code>run()</code> in <code>server.ts</code> calls
+            <code>db.evict()</code>. While the estimate is over the limit, it asks the policy for a
+            victim, deletes it, counts it in <code>evictedKeys</code>, and calls
+            <code>onExpire</code>, the same hook expired keys use. That hook queues a
+            <code>DEL</code>, so evictions reach the AOF and replicas exactly like expirations. The
+            deletion also marks watchers dirty, so a transaction watching an evicted key fails.
+          </p>
+          <p>
+            If no key can be taken (the policy is <code>noeviction</code>, or a volatile policy
+            finds no key with a TTL), <code>evict()</code> returns false. Then a command marked
+            <code>denyoom</code> (SET, INCR, LPUSH, RPUSH, HSET, SADD, ZADD, ZINCRBY) gets
+            <code>OOM command not allowed when used memory &gt; 'maxmemory'.</code> Reads and
+            deletes still run, so a client can always free space. Inside MULTI, an OOM while
+            queueing fails the transaction, and an EXEC whose queue holds a denyoom command is
+            refused whole with <code>EXECABORT</code>.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Policy</th>
+                <th>Which key goes next</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>noeviction</code></td>
+                <td>None: refuse commands that add data.</td>
+              </tr>
+              <tr>
+                <td><code>allkeys-lru</code></td>
+                <td>The least recently used key.</td>
+              </tr>
+              <tr>
+                <td><code>volatile-lru</code></td>
+                <td>The least recently used key that has a TTL.</td>
+              </tr>
+              <tr>
+                <td><code>allkeys-random</code></td>
+                <td>Any key, chosen uniformly.</td>
+              </tr>
+              <tr>
+                <td><code>volatile-random</code></td>
+                <td>Any key with a TTL, chosen uniformly.</td>
+              </tr>
+              <tr>
+                <td><code>volatile-ttl</code></td>
+                <td>The key that expires soonest.</td>
+              </tr>
+            </tbody>
+          </table>
+          <h3>Exact LRU with an insertion-ordered Set</h3>
+          <p>
+            Redis approximates LRU by sampling a few keys. redis-ts keeps exact order instead: a
+            JavaScript <code>Set</code> iterates in insertion order, so
+            <code>markUsed()</code> deletes a key and adds it again to move it to the
+            most-recently-used end, and the first key in the set is always the least recently used.
+            <code>get()</code> and <code>set()</code> call it, and only under an LRU policy, so
+            other policies pay nothing. The random and <code>volatile-ttl</code> policies walk the
+            keys each time; the code marks both as shortcuts to replace with sampling if eviction
+            becomes slow with many keys.
+          </p>
+          <div class="callout">
+            <strong>Replicas never evict.</strong> <code>evict()</code> returns at once on a replica
+            and while loading. The primary decides what to evict and sends the DELs, so the copies
+            cannot drift apart. This matches Redis's default <code>replica-ignore-maxmemory</code>.
+          </div>
+        </section>
+
+        <section id="info">
+          <h2>13. INFO: reporting server state</h2>
+          <p>
+            <code>INFO [section ...]</code> returns one bulk string of
+            <code>field:value</code> lines, grouped under <code># Section</code> headers and
+            separated by CRLF, the format Redis clients and monitoring tools parse. With no
+            argument, or with <code>all</code>, <code>everything</code>, or <code>default</code>,
+            every section is returned. Section names are case-insensitive, and unknown names return
+            nothing.
+          </p>
+          <p>
+            The formatting lives in <a href="../src/info.ts"><code>info.ts</code></a
+            >, which only reads. <code>server.ts</code> gathers the inputs into an
+            <code>InfoSources</code>
+            object: the keyspace, the replication service, pub/sub, the port, whether AOF is on, the
+            start time, and connection and command counters it keeps for INFO. Each section is a
+            function, so sections that were not asked for are never computed.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Section</th>
+                <th>Fields and where they come from</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Server</td>
+                <td>
+                  <code>redis_version</code> (fixed at 7.0.0, the Redis whose behavior this
+                  follows), process id, port, uptime.
+                </td>
+              </tr>
+              <tr>
+                <td>Clients</td>
+                <td><code>connected_clients</code>, not counting replica links.</td>
+              </tr>
+              <tr>
+                <td>Memory</td>
+                <td>
+                  <code>used_memory</code> is the keyspace's estimate from section 12;
+                  <code>used_memory_rss</code> is the real process size from Node; plus
+                  <code>maxmemory</code> and <code>maxmemory_policy</code>, each with a
+                  <code>_human</code> form such as <code>1.50K</code>.
+                </td>
+              </tr>
+              <tr>
+                <td>Persistence</td>
+                <td><code>aof_enabled</code>.</td>
+              </tr>
+              <tr>
+                <td>Stats</td>
+                <td>
+                  Connections received, commands processed, <code>expired_keys</code> and
+                  <code>evicted_keys</code> from the keyspace, and pub/sub channel and pattern
+                  counts.
+                </td>
+              </tr>
+              <tr>
+                <td>Replication</td>
+                <td>
+                  From <code>Replication.info()</code>: the role, then either the primary's host,
+                  port and link status (on a replica) or one line per connected replica with its
+                  acknowledged offset (on a primary), plus replication IDs and offsets.
+                </td>
+              </tr>
+              <tr>
+                <td>Keyspace</td>
+                <td>
+                  <code>db0:keys=…,expires=…</code>, omitted when the database is empty, as in
+                  Redis.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p>
+            Keeping the <code>process</code> calls in <code>info.ts</code> and out of
+            <code>src/commands</code> and <code>src/store</code> leaves those folders free of
+            Node-only APIs.
+          </p>
+        </section>
+
         <section id="tests">
-          <h2>11. Tests: what confidence comes from where</h2>
+          <h2>14. Tests: what confidence comes from where</h2>
           <table>
             <thead>
               <tr>
@@ -1781,6 +2071,20 @@ Base:   HEAD -> [2, ben] -> [4, zoe] -> [6, ivy] -> [8, amy] -> [9, lee]
                 </td>
               </tr>
               <tr>
+                <td><code>test/unit/pubsub.test.ts</code></td>
+                <td>
+                  Redis's glob rules (stars, classes, escapes) and delivery counts across channel
+                  and pattern subscriptions.
+                </td>
+              </tr>
+              <tr>
+                <td><code>test/unit/memory.test.ts</code></td>
+                <td>
+                  Size parsing, memory accounting through writes and deletes, each eviction policy,
+                  WATCH failure on eviction, and no eviction on replicas.
+                </td>
+              </tr>
+              <tr>
                 <td><code>test/integration/server.test.ts</code></td>
                 <td>
                   Real sockets, split and pipelined requests, inline requests, protocol errors,
@@ -1792,6 +2096,27 @@ Base:   HEAD -> [2, ben] -> [4, zoe] -> [6, ivy] -> [8, amy] -> [9, lee]
                 <td>
                   Full sync, live writes, read-only behavior, expiry propagation, partial/full
                   resync, promotion, chained replicas, and AOF on replicas.
+                </td>
+              </tr>
+              <tr>
+                <td><code>test/integration/transactions.test.ts</code></td>
+                <td>
+                  Transactions reach the AOF whole, a transaction cut off by a crash is dropped at
+                  restart, and replicas apply a transaction only once its EXEC arrives.
+                </td>
+              </tr>
+              <tr>
+                <td><code>test/integration/eviction.test.ts</code></td>
+                <td>
+                  OOM refusals under noeviction, OOM inside MULTI, and allkeys-lru keeping hot keys
+                  while logging evictions to the AOF.
+                </td>
+              </tr>
+              <tr>
+                <td><code>test/integration/info.test.ts</code></td>
+                <td>
+                  Section selection, key and command counters, both sides of replication, and
+                  Redis-style human-readable sizes.
                 </td>
               </tr>
               <tr>
@@ -1826,7 +2151,7 @@ Base:   HEAD -> [2, ben] -> [4, zoe] -> [6, ivy] -> [8, amy] -> [9, lee]
         </section>
 
         <section id="run">
-          <h2>12. Run and configure the server</h2>
+          <h2>15. Run and configure the server</h2>
           <p>
             Requires Node.js 22.12 or later. Install dependencies with <code>npm install</code>,
             then run <code>npm run dev</code>. The server listens on port 6380 by default. In
@@ -1860,6 +2185,17 @@ Base:   HEAD -> [2, ben] -> [4, zoe] -> [6, ivy] -> [8, amy] -> [9, lee]
                 <td><code>REPLICAOF="host port"</code></td>
                 <td>Start as a replica of that primary.</td>
               </tr>
+              <tr>
+                <td><code>MAXMEMORY</code></td>
+                <td>
+                  Memory limit, such as <code>100mb</code> (1024-based) or
+                  <code>100m</code> (1000-based); default <code>0</code>, no limit.
+                </td>
+              </tr>
+              <tr>
+                <td><code>MAXMEMORY_POLICY</code></td>
+                <td>One of the six policies in section 12; default <code>noeviction</code>.</td>
+              </tr>
             </tbody>
           </table>
           <p>The next example uses POSIX shell syntax (Linux, macOS, or WSL):</p>
@@ -1870,7 +2206,10 @@ npm run dev
 APPENDONLY=yes npm run dev
 
 # Start a replica on another port
-PORT=6381 REPLICAOF="127.0.0.1 6380" npm run dev</code></pre>
+PORT=6381 REPLICAOF="127.0.0.1 6380" npm run dev
+
+# Cap data at 100 MB and evict the least recently used keys
+MAXMEMORY=100mb MAXMEMORY_POLICY=allkeys-lru npm run dev</code></pre>
           <p>In PowerShell, set environment variables like this before starting the server:</p>
           <pre><code>$env:APPENDONLY = "yes"
 $env:PORT = "6381"
@@ -1884,12 +2223,19 @@ npm run dev</code></pre>
         </section>
 
         <section id="limits">
-          <h2>13. Scope and limitations</h2>
+          <h2>16. Scope and limitations</h2>
           <p>
             This repository implements a useful Redis subset, not the complete Redis server. RESP3,
-            pub/sub, blocking list commands, key glob/scan commands, AOF compaction, maxmemory
-            eviction, INFO, Redis Cluster, and RDB snapshots are outside the current code.
-            Replication snapshots use commands and are designed for redis-ts peers.
+            blocking list commands, key glob/scan commands, AOF compaction, CONFIG GET/SET, the LFU
+            eviction policies, sharded pub/sub, Redis Cluster, and RDB snapshots are outside the
+            current code. Replication snapshots use commands and are designed for redis-ts peers.
+          </p>
+          <p>
+            Pub/sub, eviction, and INFO each have a deliberate gap. PUBLISH is not forwarded to
+            replicas, so a replica's subscribers do not see messages published on the primary.
+            <code>used_memory</code> is an estimate of the data, not the process size, so
+            <code>maxmemory</code> limits that estimate rather than real memory use. INFO reports
+            the sections and fields listed in section 13, not Redis's full set.
           </p>
           <p>
             Some implementation choices favor learning and clarity. AOF append is synchronous; a
@@ -1906,7 +2252,7 @@ npm run dev</code></pre>
         </section>
 
         <section id="reading">
-          <h2>14. Suggested reading path</h2>
+          <h2>17. Suggested reading path</h2>
           <ol>
             <li>
               <a href="../src/server.ts">Read server.ts</a> to see how services connect and how
@@ -1938,6 +2284,15 @@ npm run dev</code></pre>
               <a href="../src/replication/replication.ts">replication.ts</a>.
             </li>
             <li>
+              <a href="../src/pubsub/pubsub.ts">Read pubsub.ts</a>, then the subscribe handling in
+              <code>server.ts</code>, to see how a message reaches every matching socket.
+            </li>
+            <li>
+              <a href="../src/store/memory.ts">Read memory.ts</a>, then <code>evict()</code> and
+              <code>usedMemory</code> in <code>keyspace.ts</code>, and finish with
+              <a href="../src/info.ts">info.ts</a> to see those numbers reported.
+            </li>
+            <li>
               For each module, read its unit test and then the integration test that exercises it
               over TCP.
             </li>
@@ -1952,6 +2307,15 @@ npm run dev</code></pre>
             <li>How do spans let the skip list find an item's rank?</li>
             <li>Why does AOF replay pause expiration while it applies commands?</li>
             <li>What exact condition lets PSYNC use a partial resync instead of a snapshot?</li>
+            <li>
+              Why does PUBLISH return 2 when one client subscribes to <code>news</code> and also to
+              <code>n*</code>?
+            </li>
+            <li>How does an evicted key reach the AOF and the replicas?</li>
+            <li>
+              Why can a JavaScript <code>Set</code> give exact LRU order, and why do replicas never
+              evict?
+            </li>
             <li>
               Which tests compare behavior to real Redis, and which test only this implementation's
               internal invariants?
