@@ -18,6 +18,13 @@ export class Keyspace {
    * another way. Expired keys are removed once loading ends.
    */
   loading = false;
+  /**
+   * True on a replica. Only the primary deletes expired keys (and sends DEL to its replicas), so
+   * the copies cannot drift apart; a replica just hides expired keys from reads, as Redis does.
+   */
+  replica = false;
+  /** Called when an expired key is deleted, so the deletion can be sent to replicas and the AOF. */
+  onExpire: ((key: string) => void) | undefined;
   /** Where the active sweep stopped, so each call carries on instead of rechecking the same keys. */
   private cursor: Iterator<[string, number]> = this.expires.entries();
 
@@ -31,8 +38,7 @@ export class Keyspace {
     const expiresAt = this.expires.get(key);
     // Same rule as Redis: a key is expired once the clock has passed its expiry time.
     if (expiresAt !== undefined && !this.loading && Date.now() > expiresAt) {
-      this.values.delete(key);
-      this.expires.delete(key);
+      if (!this.replica) this.expire(key);
       return undefined;
     }
     return this.values.get(key);
@@ -80,6 +86,7 @@ export class Keyspace {
    * never held up for long. Returns how many keys it deleted.
    */
   activeExpireCycle(budgetMs = 25): number {
+    if (this.replica) return 0;
     const start = Date.now();
     let total = 0;
     for (;;) {
@@ -104,11 +111,28 @@ export class Keyspace {
       }
       const [key, expiresAt] = next.value;
       if (now > expiresAt) {
-        this.values.delete(key);
-        this.expires.delete(key);
+        this.expire(key);
         deleted++;
       }
     }
     return { checked: toCheck, deleted };
+  }
+
+  private expire(key: string): void {
+    this.values.delete(key);
+    this.expires.delete(key);
+    this.onExpire?.(key);
+  }
+
+  /** Removes every key, as a replica does before loading a full copy from its primary. */
+  clear(): void {
+    this.values.clear();
+    this.expires.clear();
+    this.cursor = this.expires.entries();
+  }
+
+  /** Every key with its value and expiry time, expired ones included, without changing anything. */
+  *entries(): Generator<[key: string, value: unknown, expiresAt: number | undefined]> {
+    for (const [key, value] of this.values) yield [key, value, this.expires.get(key)];
   }
 }

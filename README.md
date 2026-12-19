@@ -5,8 +5,9 @@ the RESP protocol, so standard clients such as `redis-cli` and `ioredis` can tal
 
 > **Status: in progress.** The server speaks RESP and handles `PING`, `ECHO` and the string
 > commands `GET`, `SET`, `INCR`, `DEL` and `EXISTS`, plus lists, hashes, sets, sorted sets and key
-> expiry (`EXPIRE`, `TTL`, `PERSIST`, ...), with optional append-only file persistence. Every
-> command is checked against a real Redis 7 by differential tests.
+> expiry (`EXPIRE`, `TTL`, `PERSIST`, ...), with optional append-only file persistence and
+> replication (`REPLICAOF`, `ROLE`) with partial resynchronisation. Every command is checked
+> against a real Redis 7 by differential tests.
 
 ## Why
 
@@ -38,6 +39,20 @@ APPENDONLY=yes APPENDFSYNC=always npm run dev   # flush after every write (or: n
 ```
 
 `AOF_PATH` sets another file and `PORT` another port.
+
+### Replication
+
+Start a second server as a replica of the first; it copies the data, then receives every write.
+Replicas are read-only, and a replica that loses its link catches up with only what it missed,
+if the primary's 1 MB backlog still holds it:
+
+```sh
+PORT=6381 REPLICAOF="127.0.0.1 6380" npm run dev
+```
+
+`REPLICAOF host port` and `REPLICAOF NO ONE` change this at run time, and `ROLE` shows the state.
+redis-ts replicates only from redis-ts: it sends its snapshot as commands rather than an RDB file
+([ADR 2](docs/adr/0002-replication-protocol-and-snapshot-format.md)).
 
 ### Differential tests
 
@@ -94,7 +109,7 @@ docs/adr/              architecture decision records
 - [x] Key expiry (lazy and active)
 - [x] Append-only file persistence, with crash-recovery tests
 - [x] Differential tests against real Redis
-- [ ] Replication with partial resynchronisation
+- [x] Replication with partial resynchronisation
 - [ ] Transactions: `MULTI`, `EXEC`, `DISCARD`, `WATCH`
 - [ ] Pub/sub
 - [ ] Memory limits and eviction policies

@@ -555,7 +555,7 @@ function parseBound(bytes: Buffer): { value: number; exclusive: boolean } | null
 }
 
 /** Scores are sent as bulk strings; Redis spells infinity `inf`. */
-function formatScore(score: number): string {
+export function formatScore(score: number): string {
   if (score === Infinity) return 'inf';
   if (score === -Infinity) return '-inf';
   return String(score);

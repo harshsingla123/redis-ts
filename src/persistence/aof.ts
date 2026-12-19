@@ -43,6 +43,13 @@ export class AppendOnlyFile {
     if (this.fsync === 'always') fs.fsyncSync(this.fd);
   }
 
+  /** Empties the file, as a replica does before logging a full copy from its primary. */
+  truncate(): void {
+    // By path: Windows refuses to truncate through a handle opened for appending (EPERM). Ours
+    // appends, so its next write lands at the new end.
+    fs.truncateSync(this.path, 0);
+  }
+
   close(): void {
     clearInterval(this.timer);
     fs.fsyncSync(this.fd);
