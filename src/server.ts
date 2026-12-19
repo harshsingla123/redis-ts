@@ -4,14 +4,18 @@ import { aofEntries, checkCommand, commands, dispatch } from './commands/index.j
 import { AppendOnlyFile, FSYNC_POLICIES, replayAof, type FsyncPolicy } from './persistence/aof.js';
 import { Replication, type Connection } from './replication/replication.js';
 import { snapshot } from './replication/snapshot.js';
+import { PubSub, type Kind, type Subscriber } from './pubsub/pubsub.js';
 import { Keyspace, Watch } from './store/keyspace.js';
 import {
   RespParser,
   RespProtocolError,
+  NULL_BULK,
   OK,
   array,
+  bulk,
   encode,
   error,
+  integer,
   simple,
   toArgv,
   type RespValue,
@@ -49,7 +53,15 @@ const SERVER_ARITY: Record<string, number> = {
   role: 1,
   replconf: -1,
   psync: -3,
+  subscribe: -2,
+  unsubscribe: -1,
+  psubscribe: -2,
+  punsubscribe: -1,
+  publish: 3,
+  pubsub: -2,
 };
+/** All a subscribed client may run, as in Redis with RESP2. */
+const SUBSCRIBED_OK = new Set(['subscribe', 'unsubscribe', 'psubscribe', 'punsubscribe', 'ping']);
 
 /**
  * Starts the TCP server. Each connection gets its own RESP parser, because a command can be split
@@ -59,6 +71,7 @@ export function startServer(options: ServerOptions = {}): net.Server {
   const { port = DEFAULT_PORT, host, log = true } = options;
   const say = log ? console.log : () => {};
   const db = new Keyspace(); // one keyspace, shared by every connection
+  const pubsub = new PubSub();
 
   // Write commands waiting to go to the AOF and the replicas, in the order they took effect.
   const pending: Buffer[][] = [];
@@ -126,18 +139,58 @@ export function startServer(options: ServerOptions = {}): net.Server {
     const conn: Connection = { socket, listeningPort: 0 };
     // MULTI state: queued commands (null outside MULTI), whether queueing hit an error, WATCHes.
     const tx = { queue: null as Buffer[][] | null, failed: false, watch: new Watch() };
+    const sub: Subscriber = {
+      channels: new Set(),
+      patterns: new Set(),
+      deliver: (message) => socket.write(encode(message)),
+    };
+    const subscriptions = () => sub.channels.size + sub.patterns.size;
     say(`client connected: ${peer}`);
 
-    const perform = (name: string, argv: Buffer[]): RespValue => {
-      if (name === 'unwatch') {
-        db.unwatch(tx.watch);
-        return OK;
+    /** One reply for each channel or pattern, as in Redis. */
+    const subscribe = (name: string, kind: Kind, argv: Buffer[]): RespValue[] => {
+      const reply = (target: RespValue) => array([bulk(name), target, integer(subscriptions())]);
+      if (name.startsWith('p') ? name === 'psubscribe' : name === 'subscribe') {
+        return argv.slice(1).map((n) => {
+          pubsub.subscribe(sub, kind, n.toString('latin1'));
+          return reply(bulk(n));
+        });
+      }
+      const names =
+        argv.length > 1 ? argv.slice(1).map((n) => n.toString('latin1')) : [...sub[kind]];
+      if (names.length === 0) return [reply(NULL_BULK)];
+      return names.map((n) => {
+        pubsub.unsubscribe(sub, kind, n);
+        return reply(bulk(Buffer.from(n, 'latin1')));
+      });
+    };
+
+    const perform = (name: string, argv: Buffer[]): RespValue | RespValue[] => {
+      switch (name) {
+        case 'unwatch':
+          db.unwatch(tx.watch);
+          return OK;
+        case 'subscribe':
+        case 'unsubscribe':
+          return subscribe(name, 'channels', argv);
+        case 'psubscribe':
+        case 'punsubscribe':
+          return subscribe(name, 'patterns', argv);
+        case 'publish':
+          // shortcut: not sent to replicas (Redis does, for their subscribers); add if needed.
+          return integer(pubsub.publish(argv[1] as Buffer, argv[2] as Buffer));
+        case 'pubsub':
+          return pubsubCommand(pubsub, argv);
+        case 'ping':
+          if (subscriptions() > 0 && argv.length <= 2) {
+            return array([bulk('pong'), bulk(argv[1] ?? Buffer.alloc(0))]);
+          }
       }
       return execute(name, argv, conn);
     };
 
     /** Runs or queues one command, with Redis' transaction rules. */
-    const run = (name: string, argv: Buffer[]): RespValue => {
+    const run = (name: string, argv: Buffer[]): RespValue | RespValue[] => {
       const invalid = checkCommand(argv, SERVER_ARITY[name]);
       if (tx.queue) {
         // Errors found while queueing make EXEC fail as a whole (EXECABORT).
@@ -158,6 +211,11 @@ export function startServer(options: ServerOptions = {}): net.Server {
         return QUEUED;
       }
       if (invalid) return invalid;
+      if (subscriptions() > 0 && !SUBSCRIBED_OK.has(name)) {
+        return error(
+          `ERR Can't execute '${name}': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context`,
+        );
+      }
       switch (name) {
         case 'multi':
           tx.queue = [];
@@ -184,7 +242,9 @@ export function startServer(options: ServerOptions = {}): net.Server {
       if (failed) return EXECABORT;
       if (watchFailed) return array(null); // a watched key changed: nothing runs
       const start = pending.length;
-      const replies = queue.map((argv) => perform(argv[0]!.toString('latin1').toLowerCase(), argv));
+      const replies = queue.flatMap((argv) =>
+        perform(argv[0]!.toString('latin1').toLowerCase(), argv),
+      );
       // Replicas and the AOF get the transaction whole or not at all, as in Redis.
       if (pending.length - start > 1) {
         pending.splice(start, 0, [Buffer.from('MULTI')]);
@@ -239,7 +299,7 @@ export function startServer(options: ServerOptions = {}): net.Server {
           replies.length = 0;
           continue;
         }
-        replies.push(encode(run(name, argv)));
+        for (const reply of [run(name, argv)].flat()) replies.push(encode(reply));
       }
 
       // Log first, reply second: a client never hears OK for a write that is not in the file.
@@ -250,6 +310,9 @@ export function startServer(options: ServerOptions = {}): net.Server {
 
     socket.on('close', () => {
       db.unwatch(tx.watch);
+      for (const kind of ['channels', 'patterns'] as const) {
+        for (const name of sub[kind]) pubsub.unsubscribe(sub, kind, name);
+      }
       say(`client disconnected: ${peer}`);
     });
     socket.on('error', (err) => say(`socket error from ${peer}: ${err.message}`));
@@ -291,4 +354,30 @@ if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
     replicaOf:
       primaryHost && primaryPort ? { host: primaryHost, port: Number(primaryPort) } : undefined,
   });
+}
+
+/** PUBSUB CHANNELS [pattern] | NUMSUB [channel ...] | NUMPAT. */
+function pubsubCommand(pubsub: PubSub, argv: Buffer[]): RespValue {
+  const subcommand = (argv[1] as Buffer).toString();
+  const args = argv.slice(2).map((a) => a.toString('latin1'));
+  // Redis words these two arity errors differently.
+  switch (subcommand.toLowerCase()) {
+    case 'channels':
+      if (args.length > 1) {
+        return error(
+          `ERR unknown subcommand or wrong number of arguments for '${subcommand}'. Try PUBSUB HELP.`,
+        );
+      }
+      return array(pubsub.channels(args[0]).map((c) => bulk(Buffer.from(c, 'latin1'))));
+    case 'numsub':
+      return array(
+        args.flatMap((c) => [bulk(Buffer.from(c, 'latin1')), integer(pubsub.numsub(c))]),
+      );
+    case 'numpat':
+      return args.length > 0
+        ? error(`ERR wrong number of arguments for 'pubsub|numpat' command`)
+        : integer(pubsub.numpat());
+    default:
+      return error(`ERR unknown subcommand '${subcommand}'. Try PUBSUB HELP.`);
+  }
 }

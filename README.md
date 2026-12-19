@@ -6,8 +6,8 @@ the RESP protocol, so standard clients such as `redis-cli` and `ioredis` can tal
 > **Status: in progress.** The server speaks RESP and handles `PING`, `ECHO` and the string
 > commands `GET`, `SET`, `INCR`, `DEL` and `EXISTS`, plus lists, hashes, sets, sorted sets and key
 > expiry (`EXPIRE`, `TTL`, `PERSIST`, ...), with optional append-only file persistence and
-> replication (`REPLICAOF`, `ROLE`) with partial resynchronisation, and transactions (`MULTI`,
-> `EXEC`, `DISCARD`, `WATCH`). Every command is checked
+> replication (`REPLICAOF`, `ROLE`) with partial resynchronisation, transactions (`MULTI`,
+> `EXEC`, `DISCARD`, `WATCH`) and pub/sub (`SUBSCRIBE`, `PSUBSCRIBE`, `PUBLISH`). Every command is checked
 > against a real Redis 7 by differential tests.
 
 ## Why
@@ -61,6 +61,14 @@ redis-ts replicates only from redis-ts: it sends its snapshot as commands rather
 reply) if a watched key changes first, as in Redis 7, including a key that expires. A transaction
 reaches the AOF and replicas whole, wrapped in `MULTI`/`EXEC`: a crash in the middle of writing
 one drops it at restart, and a replica applies it only once its `EXEC` has arrived.
+
+### Pub/sub
+
+`SUBSCRIBE`/`UNSUBSCRIBE`, `PSUBSCRIBE`/`PUNSUBSCRIBE` with Redis' glob patterns, `PUBLISH`, and
+`PUBSUB CHANNELS|NUMSUB|NUMPAT`. Messages are not stored: they go to whoever is subscribed at that
+moment. A subscribed client may only (un)subscribe and `PING`, as with Redis over RESP2.
+`PUBLISH` is not passed on to replicas yet, so a replica's subscribers hear only what is published
+on the replica itself.
 
 ### Differential tests
 
@@ -147,7 +155,7 @@ For an explanation of the code and how its parts work together, see [the code gu
 - [x] Differential tests against real Redis
 - [x] Replication with partial resynchronisation
 - [x] Transactions: `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH`
-- [ ] Pub/sub
+- [x] Pub/sub
 - [ ] Memory limits and eviction policies
 - [ ] `INFO`
 - [ ] Benchmarks and profiling against real Redis

@@ -62,8 +62,11 @@ async function compare(steps: Step[]): Promise<string[]> {
       }
       const second = args[0] === '@2';
       if (second) args = args.slice(1);
-      const want = show(await (second ? theirs2 : theirs).send(args));
-      const got = show(await (second ? ours2 : ours.client).send(args));
+      // "@pushed" compares the messages a connection received without asking.
+      const ask = async (client: Client) =>
+        args[0] === '@pushed' ? (await client.pushed()).map(show) : show(await client.send(args));
+      const want = await ask(second ? theirs2 : theirs);
+      const got = await ask(second ? ours2 : ours.client);
       const name = args[0]!.toString().toLowerCase();
       const same =
         name === 'exec' && Array.isArray(want) && Array.isArray(got) && want.length === got.length
@@ -86,6 +89,49 @@ async function compare(steps: Step[]): Promise<string[]> {
 }
 
 const scenarios: Record<string, Step[]> = {
+  'pub/sub': [
+    'PUBLISH news nobody-listens',
+    '@2 SUBSCRIBE news sport',
+    '@2 @pushed',
+    'PUBLISH news hello',
+    'PUBLISH nobody x',
+    ['PUBLISH', 'news', Buffer.from([0, 255, 13, 10])],
+    '@2 @pushed',
+    '@2 GET a',
+    '@2 MULTI',
+    '@2 PING',
+    '@2 PING hi',
+    '@2 PSUBSCRIBE n* s?ort',
+    '@2 @pushed',
+    'PUBLISH news again',
+    'PUBLISH sport x',
+    'PUBLISH nope x',
+    '@2 @pushed',
+    'PUBSUB NUMSUB news sport none',
+    'PUBSUB NUMPAT',
+    'PUBSUB CHANNELS n*',
+    'PUBSUB CHANNELS a b',
+    'PUBSUB numpat x',
+    'PUBSUB FOO',
+    'PUBSUB',
+    'SUBSCRIBE',
+    '@2 UNSUBSCRIBE news',
+    '@2 PUNSUBSCRIBE n* s?ort nothing',
+    '@2 @pushed',
+    '@2 UNSUBSCRIBE',
+    '@2 UNSUBSCRIBE',
+    '@2 PUNSUBSCRIBE',
+    '@2 GET a',
+    'PUBSUB NUMSUB news',
+    'PUBSUB NUMPAT',
+    '@2 PSUBSCRIBE *',
+    'MULTI',
+    'PUBLISH a 1',
+    'PUBLISH b 2',
+    'EXEC',
+    ['PUBLISH', '', 'empty channel'],
+    '@2 @pushed',
+  ],
   transactions: [
     'MULTI',
     'SET a 1',
@@ -672,6 +718,27 @@ describe.skipIf(reference === null)('differential: random command sequences', ()
       const mismatches = await compare(steps);
       // Later mismatches usually follow from the first one, so show only that.
       expect(mismatches.slice(0, 1), `FUZZ_SEED=${seed}`).toEqual([]);
+    });
+  }
+});
+
+/* Pattern matching, which has many edge cases, checked through PUBLISH's count of receivers. */
+describe.skipIf(reference === null)('differential: pub/sub patterns', () => {
+  for (const seed of [1, 2, 3]) {
+    it(`seed ${seed}`, { timeout: 30_000 }, async () => {
+      const rand = random(seed);
+      const text = (chars: string, max: number) =>
+        Array.from({ length: Math.floor(rand() * (max + 1)) }, () =>
+          chars.charAt(Math.floor(rand() * chars.length)),
+        ).join('');
+      const steps: Step[] = [];
+      for (let i = 0; i < 80; i++) {
+        const pattern = text('ab*?[]^-\\', 5);
+        steps.push(['@2', 'PSUBSCRIBE', pattern]);
+        for (let j = 0; j < 4; j++) steps.push(['PUBLISH', text('ab-]\\', 3), 'x']);
+        steps.push('@2 @pushed', ['@2', 'PUNSUBSCRIBE', pattern]);
+      }
+      expect((await compare(steps)).slice(0, 1)).toEqual([]);
     });
   }
 });

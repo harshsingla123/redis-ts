@@ -14,11 +14,23 @@ export type Arg = string | Buffer;
 export class Client {
   private readonly parser = new RespParser();
   private readonly waiting: ((reply: RespValue) => void)[] = [];
+  /** Replies no command was waiting for: pub/sub messages, or a command's second reply. */
+  private readonly unclaimed: RespValue[] = [];
 
   private constructor(private readonly socket: net.Socket) {
     socket.on('data', (chunk) => {
-      for (const reply of this.parser.feed(chunk)) this.waiting.shift()?.(reply);
+      for (const reply of this.parser.feed(chunk)) {
+        const waiter = this.waiting.shift();
+        if (waiter) waiter(reply);
+        else this.unclaimed.push(reply);
+      }
     });
+  }
+
+  /** The unclaimed replies so far, after giving any in flight a moment to arrive. */
+  async pushed(): Promise<RespValue[]> {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    return this.unclaimed.splice(0);
   }
 
   static async connect(port: number, host = '127.0.0.1'): Promise<Client> {
