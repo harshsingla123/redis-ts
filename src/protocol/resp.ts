@@ -84,7 +84,7 @@ function parseValue(buf: Buffer, offset: number): Parsed {
     case 0x2d: // '-'
       return parseLine(buf, offset, (line) => ({ type: 'error', value: line.toString() }));
     case 0x3a: // ':'
-      return parseLine(buf, offset, (line) => ({ type: 'integer', value: toInteger(line) }));
+      return parseLine(buf, offset, (line) => ({ type: 'integer', value: toInteger64(line) }));
     case 0x24: // '$'
       return parseBulk(buf, offset);
     case 0x2a: // '*'
@@ -180,6 +180,19 @@ function toInteger(bytes: Buffer): number {
   const value = Number(text);
   if (!Number.isSafeInteger(value)) throw new RespProtocolError(`integer out of range '${text}'`);
   return value;
+}
+
+/** An integer reply is a signed 64-bit number: a bigint when it is too big for a JS number. */
+function toInteger64(bytes: Buffer): number | bigint {
+  const text = bytes.toString();
+  if (!/^-?\d+$/.test(text)) throw new RespProtocolError(`invalid integer '${text}'`);
+  const value = Number(text);
+  if (Number.isSafeInteger(value)) return value;
+  const big = BigInt(text);
+  if (big < -(2n ** 63n) || big >= 2n ** 63n) {
+    throw new RespProtocolError(`integer out of range '${text}'`);
+  }
+  return big;
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -384,6 +384,25 @@ describe('sorted sets', () => {
     expect(run('ZRANGEBYSCORE', 'z', 'x', '1')).toEqual(error('ERR min or max is not a float'));
   });
 
+  // Redis reads numbers with C's strtod; these cases were found by the differential tests.
+  it('reads scores as strtod does: hex, and underflow refused', () => {
+    expect(run('ZADD', 'h', '0x10', 'a', '0X1p-1', 'b', '-0x.8', 'c')).toEqual(integer(3));
+    expect(run('ZRANGE', 'h', '0', '-1', 'WITHSCORES')).toEqual(
+      bulks('c', '-0.5', 'b', '0.5', 'a', '16'),
+    );
+    for (const bad of ['1e-400', '0x', ' 1', '1 ', '', '1e', '0x1p']) {
+      expect(run('ZADD', 'h', bad, 'x'), bad).toEqual(error('ERR value is not a valid float'));
+    }
+  });
+
+  it('ZRANGEBYSCORE bounds are looser: empty is 0, spaces lead, 1e400 is infinity', () => {
+    run('ZADD', 'z', '0', 'zero');
+    expect(run('ZRANGEBYSCORE', 'z', '', '1')).toEqual(bulks('zero', 'a'));
+    expect(run('ZRANGEBYSCORE', 'z', '(', '1')).toEqual(bulks('a'));
+    expect(run('ZRANGEBYSCORE', 'z', ' 2', '1e400')).toEqual(bulks('b', 'c'));
+    expect(run('ZRANGEBYSCORE', 'z', '1 ', '2')).toEqual(error('ERR min or max is not a float'));
+  });
+
   it('ZREM removes members and deletes the emptied key; types are checked', () => {
     expect(run('ZREM', 'z', 'a', 'nope', 'b')).toEqual(integer(2));
     expect(run('ZREM', 'z', 'c')).toEqual(integer(1));

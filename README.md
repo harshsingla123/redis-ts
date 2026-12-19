@@ -5,7 +5,8 @@ the RESP protocol, so standard clients such as `redis-cli` and `ioredis` can tal
 
 > **Status: in progress.** The server speaks RESP and handles `PING`, `ECHO` and the string
 > commands `GET`, `SET`, `INCR`, `DEL` and `EXISTS`, plus lists, hashes, sets, sorted sets and key
-> expiry (`EXPIRE`, `TTL`, `PERSIST`, ...), with optional append-only file persistence.
+> expiry (`EXPIRE`, `TTL`, `PERSIST`, ...), with optional append-only file persistence. Every
+> command is checked against a real Redis 7 by differential tests.
 
 ## Why
 
@@ -38,11 +39,20 @@ APPENDONLY=yes APPENDFSYNC=always npm run dev   # flush after every write (or: n
 
 `AOF_PATH` sets another file and `PORT` another port.
 
-Start a real Redis 7 on port 6379 for comparison tests:
+### Differential tests
+
+The tests in `test/diff` send the same commands to redis-ts and to a real Redis, and fail if any
+reply differs, so real Redis is the specification. Start Redis 7 on port 6379, then run the tests:
 
 ```sh
 docker compose up -d
+npm test
 ```
+
+They use database 15 and refuse to run if it already holds keys. Without a Redis on port 6379
+they are skipped; with `REDIS_URL` set (as in CI) a missing Redis is an error. Besides fixed
+scenarios they send random command sequences: `FUZZ_RUNS=300` tries more seeds, and a failure
+prints the seed to replay with `FUZZ_SEED=<n>`.
 
 ## Scripts
 
@@ -83,7 +93,7 @@ docs/adr/              architecture decision records
 - [x] Sorted sets backed by a skip list
 - [x] Key expiry (lazy and active)
 - [x] Append-only file persistence, with crash-recovery tests
-- [ ] Differential tests against real Redis
+- [x] Differential tests against real Redis
 - [ ] Replication with partial resynchronisation
 - [ ] Transactions: `MULTI`, `EXEC`, `DISCARD`, `WATCH`
 - [ ] Pub/sub

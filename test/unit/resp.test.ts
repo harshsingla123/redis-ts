@@ -27,6 +27,14 @@ describe('RespParser: single values', () => {
     expect(parseAll(':42\r\n:-7\r\n')).toEqual([integer(42), integer(-7)]);
   });
 
+  it('parses 64-bit integers past the JS safe range as bigint, and refuses wider ones', () => {
+    expect(parseAll(':9223372036854775807\r\n:-9223372036854775808\r\n')).toEqual([
+      integer(9223372036854775807n),
+      integer(-9223372036854775808n),
+    ]);
+    expect(() => parseAll(':9223372036854775808\r\n')).toThrow(RespProtocolError);
+  });
+
   it('parses a bulk string', () => {
     expect(parseAll('$5\r\nhello\r\n')).toEqual([bulk('hello')]);
   });

@@ -501,20 +501,57 @@ function indexRange(start: bigint, stop: bigint, length: number): [number, numbe
 
 const NOT_A_FLOAT = error('ERR value is not a valid float');
 
-/** Parses a score as Redis does: decimal or exponent notation, or inf / +inf / -inf. No NaN. */
-function parseScore(bytes: Buffer): number | null {
-  const text = bytes.toString('latin1');
-  if (/^[+-]?inf(inity)?$/i.test(text)) return text.startsWith('-') ? -Infinity : Infinity;
-  if (!/^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/.test(text)) return null;
-  const n = Number(text);
-  return Number.isFinite(n) ? n : null; // 1e400 overflows; Redis refuses it too
+/**
+ * C's strtod, which Redis uses to read scores, applied to a whole string: leading whitespace,
+ * decimal or hex (0x1p4) notation, inf / infinity. Null if not all of it is a number, or if it is
+ * NaN. `outOfRange` is strtod's ERANGE: too big (became infinity) or too small (became 0).
+ */
+function strtod(text: string): { value: number; outOfRange: boolean } | null {
+  const s = text.replace(/^[ \t\n\v\f\r]+/, '');
+  if (/^[+-]?inf(inity)?$/i.test(s))
+    return { value: s[0] === '-' ? -Infinity : Infinity, outOfRange: false };
+  let value: number;
+  let digits: string; // the mantissa's digits, to tell a real 0 from an underflow
+  const hex = /^([+-]?)0x([0-9a-f]*)\.?([0-9a-f]*)(?:p([+-]?[0-9]+))?$/i.exec(s);
+  if (hex) {
+    const [, sign, whole = '', fraction = '', exponent = '0'] = hex;
+    digits = whole + fraction;
+    if (digits === '') return null;
+    let e = Number(exponent) - 4 * fraction.length;
+    value = Number(BigInt(`0x${digits}`));
+    // Scale in steps, so a large mantissa with a large negative exponent does not become 0 early.
+    for (; e > 1000; e -= 1000) value *= 2 ** 1000;
+    for (; e < -1000; e += 1000) value *= 2 ** -1000;
+    value = (sign === '-' ? -value : value) * 2 ** e;
+  } else if (/^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/.test(s)) {
+    digits = s.split(/[eE]/)[0] as string;
+    value = Number(s);
+  } else {
+    return null;
+  }
+  const outOfRange = !Number.isFinite(value) || (value === 0 && /[1-9a-f]/i.test(digits));
+  return { value, outOfRange };
 }
 
-/** A ZRANGEBYSCORE bound: a score, with a `(` in front to leave that score out. */
+/** A score for ZADD / ZINCRBY. Like Redis' string2d: no spaces around it, no NaN, no overflow. */
+function parseScore(bytes: Buffer): number | null {
+  const text = bytes.toString('latin1');
+  if (text === '' || /^[ \t\n\v\f\r]|[ \t\n\v\f\r]$/.test(text)) return null;
+  const n = strtod(text);
+  return n === null || n.outOfRange ? null : n.value;
+}
+
+/**
+ * A ZRANGEBYSCORE bound, with a `(` in front to leave that score out. Redis calls strtod here
+ * directly, which is looser than for scores: an empty bound is 0, leading spaces are fine, and
+ * 1e400 is infinity.
+ */
 function parseBound(bytes: Buffer): { value: number; exclusive: boolean } | null {
   const exclusive = bytes[0] === 0x28; // '('
-  const value = parseScore(exclusive ? bytes.subarray(1) : bytes);
-  return value === null ? null : { value, exclusive };
+  const text = bytes.toString('latin1', exclusive ? 1 : 0);
+  if (text === '') return { value: 0, exclusive };
+  const n = strtod(text);
+  return n === null ? null : { value: n.value, exclusive };
 }
 
 /** Scores are sent as bulk strings; Redis spells infinity `inf`. */
