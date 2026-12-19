@@ -16,7 +16,8 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "bench": "node bench/run.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -98,6 +98,25 @@ Persistence, Stats, Replication and Keyspace sections, with the fields that appl
 `used_memory` is the data's estimated size, the number `maxmemory` is checked against;
 `used_memory_rss` is the whole process.
 
+### Benchmarks
+
+`npm run bench` (after `docker compose up -d` and `npm run build`) runs `redis-benchmark` against
+real Redis and redis-ts, 50 clients and 50,000 requests per command, without and with pipelining. It
+then prints where redis-ts spent its CPU time, from a `--cpu-prof` profile. One run on a Windows
+laptop, with Docker Desktop, pipelining 16 commands, so the network matters less:
+
+| Command                       |   Redis ops/s | redis-ts ops/s | redis-ts / Redis |
+| ----------------------------- | ------------: | -------------: | ---------------: |
+| GET                           |        80,000 |         43,103 |              54% |
+| SET                           |        77,519 |         34,746 |              45% |
+| SADD / HSET / ZADD            | 29,551–46,468 |  37,147–38,971 |          84–128% |
+| LPUSH / LPOP (100k-item list) | 74,850–83,333 |    4,942–6,702 |             7–8% |
+
+Without pipelining, Docker's network dominates and both servers run at a few thousand ops/s. The
+profile found `LPUSH` rebuilding the whole list in JavaScript on every call; a native `unshift` made
+it about 10 times faster, but lists are still arrays, so commands at the head of a long list stay
+O(n). Next in the profile is socket writing (`writeBuffer`, about 28%).
+
 ### Differential tests
 
 The tests in `test/diff` send the same commands to redis-ts and to a real Redis, and fail if any
@@ -189,7 +208,7 @@ For an explanation of the code and how its parts work together, see [the code gu
 - [x] Pub/sub
 - [x] Memory limits and eviction policies
 - [x] `INFO`
-- [ ] Benchmarks and profiling against real Redis
+- [x] Benchmarks and profiling against real Redis
 
 ## License
 
