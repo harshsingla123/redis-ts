@@ -1,0 +1,2007 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="A detailed, beginner-friendly guide to the redis-ts source code, its protocol, storage, persistence, replication, and tests."
+    />
+    <title>redis-ts | A guide to the code</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #1c2a36;
+        --muted: #526272;
+        --blue: #14547a;
+        --teal: #087e8b;
+        --line: #d6e0e8;
+        --paper: #fff;
+        --wash: #f2f7fa;
+        --code: #edf3f6;
+        --accent: #e6f5f3;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-behavior: smooth;
+      }
+      body {
+        margin: 0;
+        background: #eaf0f4;
+        color: var(--ink);
+        font:
+          16px/1.72 system-ui,
+          -apple-system,
+          'Segoe UI',
+          sans-serif;
+      }
+      a {
+        color: var(--blue);
+        text-decoration-thickness: 1px;
+        text-underline-offset: 3px;
+      }
+      a:hover {
+        color: var(--teal);
+      }
+      .layout {
+        display: grid;
+        grid-template-columns: 250px minmax(0, 900px);
+        gap: 32px;
+        justify-content: center;
+        padding: 32px 24px;
+      }
+      nav {
+        position: sticky;
+        top: 24px;
+        align-self: start;
+        max-height: calc(100vh - 48px);
+        overflow: auto;
+        padding: 20px 16px;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        background: var(--paper);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      nav strong {
+        display: block;
+        margin-bottom: 12px;
+        color: var(--blue);
+        font-size: 15px;
+      }
+      nav a {
+        display: block;
+        padding: 5px 0;
+        color: var(--muted);
+        text-decoration: none;
+      }
+      nav a:hover {
+        color: var(--teal);
+      }
+      main {
+        min-width: 0;
+        padding: 48px 64px 72px;
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        background: var(--paper);
+        box-shadow: 0 18px 50px #20304012;
+      }
+      .eyebrow {
+        margin: 0;
+        color: var(--teal);
+        font-size: 12px;
+        font-weight: 750;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+      }
+      h1 {
+        margin: 8px 0 12px;
+        color: #102e45;
+        font-size: clamp(36px, 6vw, 56px);
+        letter-spacing: -0.04em;
+        line-height: 1.05;
+      }
+      .subtitle {
+        max-width: 700px;
+        color: var(--muted);
+        font-size: 19px;
+      }
+      .meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 22px 0 30px;
+      }
+      .tag {
+        padding: 4px 10px;
+        border: 1px solid var(--line);
+        border-radius: 99px;
+        background: var(--wash);
+        color: var(--blue);
+        font-size: 12px;
+        font-weight: 650;
+      }
+      .intro {
+        margin: 28px 0;
+        padding: 18px 22px;
+        border-left: 4px solid var(--teal);
+        border-radius: 0 10px 10px 0;
+        background: var(--accent);
+      }
+      h2 {
+        margin: 56px 0 14px;
+        padding-bottom: 9px;
+        border-bottom: 1px solid var(--line);
+        color: #123f60;
+        font-size: 30px;
+        letter-spacing: -0.025em;
+        line-height: 1.2;
+        scroll-margin-top: 24px;
+      }
+      h3 {
+        margin: 32px 0 8px;
+        color: #145b77;
+        font-size: 21px;
+        line-height: 1.3;
+        scroll-margin-top: 24px;
+      }
+      h4 {
+        margin: 24px 0 6px;
+        color: #29495e;
+        font-size: 17px;
+      }
+      p {
+        margin: 12px 0;
+      }
+      ul,
+      ol {
+        padding-left: 24px;
+      }
+      li {
+        margin: 5px 0;
+      }
+      .small {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      code,
+      pre {
+        font-family: 'Cascadia Code', Consolas, 'Liberation Mono', monospace;
+      }
+      code {
+        padding: 2px 5px;
+        border-radius: 4px;
+        background: var(--code);
+        font-size: 0.88em;
+      }
+      pre {
+        overflow: auto;
+        margin: 18px 0;
+        padding: 18px 20px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: #f5f8fa;
+        color: #213746;
+        font-size: 13px;
+        line-height: 1.55;
+        tab-size: 2;
+      }
+      pre code {
+        padding: 0;
+        background: transparent;
+        font-size: inherit;
+      }
+      .diagram {
+        padding: 18px;
+        border: 1px solid #c9dfe7;
+        border-radius: 12px;
+        background: #f5fbfc;
+        text-align: center;
+      }
+      .diagram .step {
+        display: inline-block;
+        margin: 5px;
+        padding: 8px 12px;
+        border: 1px solid #b8d5df;
+        border-radius: 8px;
+        background: white;
+        color: #174866;
+        font-weight: 650;
+      }
+      .diagram .arrow {
+        color: var(--teal);
+        font-weight: 800;
+      }
+      table {
+        width: 100%;
+        margin: 18px 0;
+        border-collapse: collapse;
+        font-size: 14px;
+      }
+      th,
+      td {
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        text-align: left;
+        vertical-align: top;
+      }
+      th {
+        background: #eaf2f6;
+        color: #183d56;
+      }
+      tr:nth-child(even) td {
+        background: #fbfcfd;
+      }
+      .callout {
+        margin: 18px 0;
+        padding: 14px 18px;
+        border: 1px solid #cfe3ea;
+        border-radius: 9px;
+        background: var(--wash);
+      }
+      .callout strong {
+        color: #134d6d;
+      }
+      .check {
+        color: #456;
+      }
+      footer {
+        margin-top: 64px;
+        padding-top: 16px;
+        border-top: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 13px;
+      }
+      @media (max-width: 1000px) {
+        .layout {
+          display: block;
+          max-width: 940px;
+          margin: auto;
+          padding: 14px;
+        }
+        nav {
+          position: static;
+          max-height: none;
+          margin-bottom: 14px;
+        }
+        nav a {
+          display: inline-block;
+          margin-right: 12px;
+        }
+        main {
+          padding: 32px clamp(20px, 6vw, 54px) 50px;
+        }
+      }
+      @media print {
+        body {
+          background: white;
+          font-size: 10.5pt;
+        }
+        .layout {
+          display: block;
+          max-width: none;
+          padding: 0;
+        }
+        nav {
+          display: none;
+        }
+        main {
+          padding: 0;
+          border: 0;
+          border-radius: 0;
+          box-shadow: none;
+        }
+        h2 {
+          break-after: avoid;
+        }
+        h3,
+        h4 {
+          break-after: avoid;
+        }
+        pre,
+        table,
+        .callout,
+        .diagram {
+          break-inside: avoid;
+        }
+        a {
+          color: inherit;
+        }
+      }
+      /* Study-guide redesign: keep the typography generous and use clear chapter cards. */
+      :root {
+        --ink: #142333;
+        --muted: #5a6c7f;
+        --blue: #075985;
+        --teal: #0f9f95;
+        --line: #dbe4ec;
+        --wash: #f3f7fa;
+        --code: #eaf1f6;
+        --accent: #e4f5f2;
+      }
+      body {
+        background:
+          radial-gradient(ellipse at 8% 4%, #d9edf1 0, transparent 32rem),
+          radial-gradient(ellipse at 96% 16%, #e3eafa 0, transparent 30rem), #eef2f6;
+        color: var(--ink);
+        font-family: Inter, 'Segoe UI', system-ui, sans-serif;
+        line-height: 1.78;
+      }
+      .layout {
+        grid-template-columns: 270px minmax(0, 900px);
+        gap: 28px;
+        max-width: 1320px;
+        margin: 0 auto;
+        padding: 34px 28px 64px;
+      }
+      nav {
+        top: 20px;
+        max-height: calc(100vh - 40px);
+        padding: 22px 18px;
+        border: 1px solid #dbe4ec;
+        border-radius: 18px;
+        box-shadow: 0 12px 32px #17334a0b;
+      }
+      nav strong {
+        margin: 0;
+        color: #102a40;
+        font-size: 14px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      nav::before {
+        display: block;
+        width: 38px;
+        height: 4px;
+        margin: 0 0 12px;
+        border-radius: 9px;
+        background: linear-gradient(90deg, #10a592, #53c3bb);
+        content: '';
+      }
+      nav a {
+        margin: 3px 0;
+        padding: 8px 10px;
+        border-radius: 8px;
+        color: #536579;
+        transition:
+          background 0.15s ease,
+          color 0.15s ease;
+      }
+      nav a:hover,
+      nav a[aria-current='location'] {
+        background: #eaf4f6;
+        color: #075985;
+      }
+      main {
+        padding: 0 0 40px;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+      }
+      main > header {
+        position: relative;
+        overflow: hidden;
+        min-height: 300px;
+        margin: 0 0 22px;
+        padding: 48px 54px 42px;
+        border: 1px solid #183a55;
+        border-radius: 24px;
+        background: linear-gradient(128deg, #102a40 0%, #123e5a 58%, #126b72 120%);
+        box-shadow: 0 22px 48px #163b5324;
+        isolation: isolate;
+      }
+      main > header::after {
+        position: absolute;
+        z-index: -1;
+        top: -106px;
+        right: -64px;
+        width: 350px;
+        height: 350px;
+        border: 1px solid #ffffff21;
+        border-radius: 50%;
+        box-shadow:
+          0 0 0 35px #ffffff0d,
+          0 0 0 70px #ffffff09;
+        content: '';
+      }
+      .eyebrow {
+        display: inline-block;
+        margin: 0 0 12px;
+        padding: 5px 10px;
+        border: 1px solid #9ee3d75e;
+        border-radius: 99px;
+        background: #d3fff310;
+        color: #a6ece0;
+        font-size: 11px;
+        letter-spacing: 0.13em;
+      }
+      h1 {
+        max-width: 680px;
+        margin: 4px 0 16px;
+        color: #fff;
+        font-size: clamp(42px, 6vw, 64px);
+        letter-spacing: -0.055em;
+        line-height: 1.02;
+      }
+      .subtitle {
+        max-width: 640px;
+        margin: 0;
+        color: #d8e7ee;
+        font-size: 18px;
+        line-height: 1.6;
+      }
+      .meta {
+        margin: 24px 0 0;
+      }
+      .tag {
+        padding: 5px 11px;
+        border-color: #c4e4e53b;
+        background: #ffffff12;
+        color: #e5f5f4;
+        font-size: 11px;
+        letter-spacing: 0.02em;
+      }
+      .intro {
+        margin: 0 0 22px;
+        padding: 19px 24px;
+        border: 1px solid #cce8e2;
+        border-left: 4px solid #0f9f95;
+        border-radius: 13px;
+        background: #f2fbf8;
+        box-shadow: 0 8px 24px #17334a08;
+      }
+      main > section {
+        margin: 22px 0;
+        padding: 30px 38px 34px;
+        border: 1px solid #dce5ec;
+        border-radius: 18px;
+        background: #fff;
+        box-shadow: 0 12px 32px #19374b09;
+      }
+      h2 {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        margin: 0 0 20px;
+        padding: 0 0 13px;
+        border-bottom: 1px solid #e5ebf0;
+        color: #163c59;
+        font-size: clamp(24px, 3vw, 30px);
+        letter-spacing: -0.035em;
+        line-height: 1.2;
+        scroll-margin-top: 22px;
+      }
+      h3 {
+        margin: 30px 0 8px;
+        color: #126578;
+        font-size: 19px;
+        letter-spacing: -0.018em;
+        line-height: 1.35;
+      }
+      h4 {
+        color: #29495e;
+      }
+      p {
+        margin: 13px 0;
+      }
+      li {
+        margin: 7px 0;
+        padding-left: 2px;
+      }
+      ul li::marker,
+      ol li::marker {
+        color: #118d89;
+        font-weight: 750;
+      }
+      code {
+        border: 1px solid #e0e8ed;
+        background: #f0f5f8;
+        color: #174c68;
+        font-size: 0.86em;
+        overflow-wrap: anywhere;
+      }
+      pre {
+        border: 1px solid #243d50;
+        background: #102536;
+        box-shadow: 0 8px 20px #10253618;
+        color: #dcebf2;
+        font-size: 13px;
+        line-height: 1.65;
+      }
+      pre code {
+        border: 0;
+        background: transparent;
+        color: inherit;
+      }
+      .diagram {
+        margin: 20px 0 24px;
+        padding: 22px;
+        border: 1px solid #d5e5e9;
+        background: linear-gradient(135deg, #f6fbfc, #f4f7fb);
+      }
+      .diagram .step {
+        margin: 6px 4px;
+        padding: 9px 13px;
+        border-color: #d5e3e8;
+        border-radius: 9px;
+        box-shadow: 0 2px 5px #19374b08;
+        color: #17415c;
+        font-size: 13px;
+      }
+      .diagram .arrow {
+        padding: 0 2px;
+        color: #0b9992;
+      }
+      table {
+        display: block;
+        overflow-x: auto;
+        border-spacing: 0;
+        border: 1px solid #dbe4eb;
+        border-radius: 11px;
+        font-size: 13px;
+        line-height: 1.55;
+      }
+      thead {
+        background: #edf4f7;
+      }
+      th,
+      td {
+        min-width: 115px;
+        padding: 11px 13px;
+        border-color: #e1e8ed;
+      }
+      th {
+        background: #edf4f7;
+        color: #153c56;
+        font-size: 12px;
+        letter-spacing: 0.025em;
+      }
+      tr:nth-child(even) td {
+        background: #fafcfd;
+      }
+      .callout {
+        margin: 20px 0;
+        padding: 16px 19px;
+        border: 1px solid #d7e7ec;
+        border-left: 4px solid #3099a0;
+        border-radius: 0 11px 11px 0;
+        background: #f4f9fb;
+      }
+      .callout strong {
+        color: #12566d;
+      }
+      footer {
+        margin: 28px 4px 0;
+        padding: 18px 8px;
+        border-top-color: #d2dce4;
+      }
+      #reading h2 {
+        margin-top: 0;
+      }
+      @media (max-width: 1000px) {
+        .layout {
+          max-width: 800px;
+          padding: 18px;
+        }
+        nav {
+          margin-bottom: 18px;
+        }
+        nav a {
+          display: inline-block;
+          margin: 3px 4px 3px 0;
+          padding: 6px 9px;
+        }
+      }
+      @media (max-width: 620px) {
+        .layout {
+          padding: 10px;
+        }
+        main > header {
+          min-height: 0;
+          padding: 34px 25px 30px;
+          border-radius: 18px;
+        }
+        main > section {
+          padding: 24px 20px 27px;
+          border-radius: 14px;
+        }
+        .subtitle {
+          font-size: 16px;
+        }
+        h2 {
+          gap: 8px;
+        }
+        .diagram {
+          text-align: left;
+        }
+        .diagram .arrow {
+          display: none;
+        }
+        .diagram .step {
+          display: block;
+          width: fit-content;
+        }
+        table {
+          font-size: 12px;
+        }
+      }
+      @media print {
+        body {
+          background: #fff;
+          font-size: 10.5pt;
+        }
+        .layout {
+          max-width: none;
+          padding: 0;
+        }
+        main > header {
+          min-height: 0;
+          print-color-adjust: exact;
+          -webkit-print-color-adjust: exact;
+        }
+        main > section {
+          box-shadow: none;
+          break-inside: auto;
+        }
+        h2 {
+          margin-top: 0;
+        }
+        .diagram,
+        .callout,
+        pre {
+          print-color-adjust: exact;
+          -webkit-print-color-adjust: exact;
+        }
+      }
+      .skip-link {
+        position: fixed;
+        z-index: 5;
+        top: 10px;
+        left: 10px;
+        transform: translateY(-160%);
+        padding: 9px 13px;
+        border-radius: 8px;
+        background: #fff;
+        color: #102a40;
+      }
+      .skip-link:focus {
+        transform: translateY(0);
+      }
+      .reader-tools {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        max-width: 1320px;
+        margin: 0 auto;
+        padding: 16px 30px 0;
+        color: #5b6d7d;
+        font-size: 11px;
+        font-weight: 750;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+      }
+      .reader-tools button {
+        padding: 8px 13px;
+        border: 1px solid #cedae3;
+        border-radius: 8px;
+        background: #fff;
+        color: #19445f;
+        cursor: pointer;
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 650;
+        line-height: 1.2;
+        letter-spacing: 0;
+        text-transform: none;
+      }
+      .reader-tools button:hover {
+        border-color: #73b9b6;
+        background: #f0faf8;
+      }
+      .progress-track {
+        height: 3px;
+        background: #dce6ec;
+      }
+      #progress-fill {
+        width: 0;
+        height: 100%;
+        background: linear-gradient(90deg, #0b9a91, #70d0bd);
+        transition: width 0.12s linear;
+      }
+      .quick-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+        margin: 0 0 22px;
+      }
+      .quick-card {
+        padding: 16px 18px;
+        border: 1px solid #dce5ec;
+        border-radius: 13px;
+        background: #fff;
+        box-shadow: 0 8px 24px #19374b08;
+      }
+      .quick-card strong {
+        display: block;
+        margin-bottom: 3px;
+        color: #17445f;
+        font-size: 13px;
+      }
+      .quick-card span {
+        display: block;
+        color: #5b6d7d;
+        font-size: 12px;
+        line-height: 1.5;
+      }
+      .micro-label {
+        margin: 0 0 8px;
+        color: #0f8f89;
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+      }
+      .trace {
+        display: grid;
+        gap: 10px;
+        margin: 20px 0;
+      }
+      .trace-step {
+        display: grid;
+        grid-template-columns: 34px 1fr;
+        gap: 12px;
+        align-items: start;
+        padding: 13px 15px;
+        border: 1px solid #dce6eb;
+        border-radius: 11px;
+        background: #fbfdfe;
+      }
+      .trace-step .number {
+        display: grid;
+        width: 28px;
+        height: 28px;
+        place-items: center;
+        border-radius: 50%;
+        background: #e3f4f1;
+        color: #087b78;
+        font-size: 12px;
+        font-weight: 800;
+      }
+      .trace-step p {
+        margin: 0;
+      }
+      .memory-card {
+        margin: 18px 0;
+        padding: 18px 20px;
+        border: 1px solid #dce6eb;
+        border-radius: 12px;
+        background: linear-gradient(135deg, #f8fbfc, #f2f8f8);
+      }
+      .memory-card h4 {
+        margin: 0 0 7px;
+        color: #13536b;
+      }
+      .memory-card p {
+        margin: 0;
+      }
+      figure {
+        margin: 20px 0;
+      }
+      figcaption {
+        margin-top: 8px;
+        color: #596b7a;
+        font-size: 12px;
+        text-align: center;
+      }
+      @media (max-width: 620px) {
+        .reader-tools {
+          padding: 12px 12px 0;
+        }
+        .quick-grid {
+          grid-template-columns: 1fr;
+        }
+        .trace-step {
+          grid-template-columns: 28px 1fr;
+          gap: 9px;
+          padding: 12px;
+        }
+      }
+      @media print {
+        .reader-tools,
+        .progress-track,
+        .skip-link,
+        nav {
+          display: none !important;
+        }
+        .layout {
+          padding-top: 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <a class="skip-link" href="#overview">Skip to the guide</a>
+    <div class="progress-track" aria-hidden="true"><div id="progress-fill"></div></div>
+    <div class="reader-tools">
+      <span>Redis TS · Code study guide</span>
+      <button
+        type="button"
+        onclick="window.print()"
+        aria-label="Print this guide or save it as a PDF"
+      >
+        Print / save PDF
+      </button>
+    </div>
+    <div class="layout">
+      <nav aria-label="Guide contents">
+        <strong>Guide contents</strong>
+        <p class="small">Start with the request path, then study each system component.</p>
+        <a href="#overview">1. Project overview</a>
+        <a href="#map">2. Folder and file map</a>
+        <a href="#request">3. Request lifecycle</a>
+        <a href="#protocol">4. RESP protocol</a>
+        <a href="#server">5. TCP server and transactions</a>
+        <a href="#commands">6. Commands</a>
+        <a href="#keyspace">7. Keyspace and expiry</a>
+        <a href="#types">8. Data types</a>
+        <a href="#aof">9. Persistence</a>
+        <a href="#replication">10. Replication</a>
+        <a href="#tests">11. Tests</a>
+        <a href="#run">12. Run and configure</a>
+        <a href="#limits">13. Scope and limitations</a>
+        <a href="#reading">14. Reading path</a>
+      </nav>
+
+      <main>
+        <header>
+          <p class="eyebrow">A source code tour</p>
+          <h1>How redis-ts works</h1>
+          <p class="subtitle">
+            A practical, step-by-step explanation of the TypeScript Redis-compatible server: from
+            incoming TCP bytes to stored data, durable writes, replica streams, and tests.
+          </p>
+          <div class="meta" aria-label="Topics">
+            <span class="tag">TypeScript</span><span class="tag">Node.js</span
+            ><span class="tag">RESP2</span><span class="tag">Storage</span
+            ><span class="tag">AOF</span><span class="tag">Replication</span>
+          </div>
+        </header>
+
+        <div class="intro">
+          <strong>How to use this guide:</strong> follow the numbered request path first, then open
+          the linked source files and read the matching section alongside the code. This guide
+          describes the current repository implementation; it does not imply support for every Redis
+          feature.
+        </div>
+        <div class="quick-grid" aria-label="Study guide overview">
+          <div class="quick-card">
+            <p class="micro-label">First pass</p>
+            <strong>Follow one command</strong
+            ><span>See how bytes become arguments, touch storage, and return as a reply.</span>
+          </div>
+          <div class="quick-card">
+            <p class="micro-label">Second pass</p>
+            <strong>Study reliability</strong
+            ><span>Connect expiry, AOF replay, snapshots, offsets, and partial sync.</span>
+          </div>
+          <div class="quick-card">
+            <p class="micro-label">Third pass</p>
+            <strong>Prove understanding</strong
+            ><span
+              >Use the tests and end-of-guide questions to explain behavior in your own words.</span
+            >
+          </div>
+        </div>
+
+        <section id="overview">
+          <h2>1. Project overview</h2>
+          <p>
+            redis-ts is an in-memory data store written in TypeScript for Node.js. It listens for
+            TCP clients and speaks RESP2, Redis's request and response protocol. The default port is
+            <strong>6380</strong>, leaving port 6379 available for a real Redis server used in
+            compatibility tests.
+          </p>
+          <p>
+            Its main pieces are a streaming protocol parser, a command dispatcher, a typed keyspace,
+            a skip-list sorted set, an optional append-only file (AOF), and primary/replica
+            replication. The project uses Node's event loop. A command handler runs synchronously
+            from beginning to end, so two client commands do not interleave while one is changing
+            data.
+          </p>
+          <div class="callout">
+            <strong>One-sentence model:</strong> parse a command, validate it, run its handler
+            against the shared keyspace, record any resulting write, then encode the reply.
+          </div>
+        </section>
+
+        <section id="map">
+          <h2>2. Folder and file map</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Path</th>
+                <th>Purpose</th>
+                <th>Start here when...</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  <a href="../src/server.ts"><code>src/server.ts</code></a>
+                </td>
+                <td>
+                  Creates the listener, sets up shared services, owns each client's parser and
+                  transaction state, and routes commands.
+                </td>
+                <td>You want to understand the whole server or follow one network request.</td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="../src/protocol/resp.ts"><code>src/protocol/resp.ts</code></a>
+                </td>
+                <td>
+                  Defines RESP values, parses bytes incrementally, encodes replies, and validates
+                  command arrays.
+                </td>
+                <td>You want to understand the wire protocol or binary-safe input.</td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="../src/commands/index.ts"><code>src/commands/index.ts</code></a>
+                </td>
+                <td>
+                  Contains the command registry, arity checks, command implementations, and
+                  conversion of writes into AOF entries.
+                </td>
+                <td>You want to see what commands exist and how they change data.</td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="../src/store/keyspace.ts"><code>src/store/keyspace.ts</code></a>
+                </td>
+                <td>
+                  Stores keys, tracks expiration, sweeps expired keys, and notifies transactions
+                  watching keys.
+                </td>
+                <td>You want to understand reads, TTL behavior, or WATCH invalidation.</td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="../src/datatypes/skiplist.ts"><code>src/datatypes/skiplist.ts</code></a>
+                </td>
+                <td>Implements the sorted-set map and skip-list index.</td>
+                <td>You want to understand ZADD, ZRANK, or sorted ranges.</td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="../src/persistence/aof.ts"><code>src/persistence/aof.ts</code></a>
+                </td>
+                <td>
+                  Appends RESP commands, applies fsync policies, and replays the log at startup.
+                </td>
+                <td>You want to understand persistence or crash-tail recovery.</td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="../src/replication/replication.ts"
+                    ><code>src/replication/replication.ts</code></a
+                  >
+                </td>
+                <td>
+                  Coordinates replication commands, full/partial sync, stream handling,
+                  acknowledgements, promotion, and reconnects.
+                </td>
+                <td>You want to understand REPLICAOF or PSYNC.</td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="../src/replication/backlog.ts"
+                    ><code>src/replication/backlog.ts</code></a
+                  >
+                </td>
+                <td>Stores the newest replication bytes in a circular buffer.</td>
+                <td>You want to see how a replica catches up after disconnecting.</td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="../src/replication/snapshot.ts"
+                    ><code>src/replication/snapshot.ts</code></a
+                  >
+                </td>
+                <td>Turns current key/value data into commands that recreate it on a replica.</td>
+                <td>You want to understand full synchronization.</td>
+              </tr>
+              <tr>
+                <td><code>test/unit/</code></td>
+                <td>Tests individual modules and edge cases in isolation.</td>
+                <td>You want a small, focused example of expected behavior.</td>
+              </tr>
+              <tr>
+                <td><code>test/integration/</code></td>
+                <td>Tests the server through TCP connections and child processes.</td>
+                <td>You want to see how pieces behave together.</td>
+              </tr>
+              <tr>
+                <td><code>test/diff/</code></td>
+                <td>Sends the same commands to this server and a real Redis instance.</td>
+                <td>You want to learn how compatibility is checked.</td>
+              </tr>
+              <tr>
+                <td><code>docs/adr/</code></td>
+                <td>
+                  Records important architecture choices, including replication protocol and
+                  snapshot format.
+                </td>
+                <td>You want the reasoning behind a design choice.</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>
+            The dependency direction is mostly one-way: <code>server.ts</code> coordinates protocol,
+            commands, keyspace, persistence, and replication. Command handlers depend on the
+            keyspace and data structures. The keyspace does not depend on commands. AOF replay and
+            replica snapshots reuse the command dispatcher so stored state is rebuilt through the
+            same command behavior clients use.
+          </p>
+        </section>
+
+        <section id="request">
+          <h2>3. A request's complete journey</h2>
+          <div
+            class="diagram"
+            role="img"
+            aria-label="Request flow: TCP bytes, RESP parser, routing and validation, command handler, keyspace, persistence and replication, encoded response."
+          >
+            <span class="step">TCP bytes</span><span class="arrow">→</span>
+            <span class="step">RESP parser</span><span class="arrow">→</span>
+            <span class="step">Routing</span><span class="arrow">→</span>
+            <span class="step">Command handler</span><span class="arrow">→</span>
+            <span class="step">Keyspace</span><span class="arrow">→</span>
+            <span class="step">AOF / replicas</span><span class="arrow">→</span>
+            <span class="step">RESP reply</span>
+          </div>
+          <ol>
+            <li>
+              <strong>Socket receives bytes.</strong> Node emits a <code>data</code> event whenever
+              bytes are available. That event boundary is arbitrary: it may split a command or
+              contain several commands.
+            </li>
+            <li>
+              <strong>Parser completes frames.</strong> The connection's
+              <code>RespParser</code> returns every complete request and holds any incomplete
+              trailing bytes.
+            </li>
+            <li>
+              <strong>Request becomes arguments.</strong> <code>toArgv()</code> ensures the request
+              is an array of non-null bulk strings. The command name is decoded and normalized to
+              lower case.
+            </li>
+            <li>
+              <strong>Server-specific routing runs.</strong> Replication commands, transactions, and
+              replica read-only checks are handled before ordinary commands.
+            </li>
+            <li>
+              <strong>Command validation and execution.</strong> <code>checkCommand()</code> checks
+              existence and arity; <code>dispatch()</code> calls the handler.
+            </li>
+            <li>
+              <strong>Data changes happen.</strong> The handler reads or modifies the keyspace and
+              returns a RESP reply value.
+            </li>
+            <li>
+              <strong>Writes are recorded.</strong> The server converts successful writes to
+              replayable commands, flushes them to the AOF if configured, and sends them into the
+              replication stream.
+            </li>
+            <li>
+              <strong>Reply returns to the client.</strong> <code>encode()</code> serializes the
+              RESP reply. Pipelined replies are combined into one socket write.
+            </li>
+          </ol>
+          <p>
+            Each client owns its parser and transaction state. All clients share one keyspace and
+            one replication service. This avoids mixing partial network frames or transaction queues
+            while keeping the in-memory dataset global to the server.
+          </p>
+          <h3>Worked trace: <code>SET city Pune EX 60</code></h3>
+          <div class="trace">
+            <div class="trace-step">
+              <span class="number">1</span>
+              <p>
+                The parser returns five Buffers: <code>SET</code>, <code>city</code>,
+                <code>Pune</code>, <code>EX</code>, and <code>60</code>. The command name is
+                normalized to lower case.
+              </p>
+            </div>
+            <div class="trace-step">
+              <span class="number">2</span>
+              <p>
+                <code>checkCommand()</code> confirms SET has at least its required arguments. Since
+                the client is not in MULTI and this server is not a read-only replica, the handler
+                runs now.
+              </p>
+            </div>
+            <div class="trace-step">
+              <span class="number">3</span>
+              <p>
+                <code>setCommand()</code> parses EX, validates 60 as a 64-bit integer, stores the
+                value Buffer, then adds an absolute expiry time to the keyspace.
+              </p>
+            </div>
+            <div class="trace-step">
+              <span class="number">4</span>
+              <p>
+                <code>aofEntries()</code> turns the relative TTL into a stable replay sequence: SET
+                the value, then PEXPIREAT at the computed timestamp. If AOF is disabled, replication
+                still receives the command batch.
+              </p>
+            </div>
+            <div class="trace-step">
+              <span class="number">5</span>
+              <p>
+                The server flushes the write batch before encoding and sending <code>+OK</code>.
+                Memory is updated, and configured persistence and replication paths receive the
+                write first.
+              </p>
+            </div>
+          </div>
+          <div class="memory-card">
+            <h4>Now trace a read</h4>
+            <p>
+              For <code>GET city</code>, the parser and dispatcher still run, but GET only asks the
+              keyspace for the value. The keyspace checks expiry first. A live Buffer becomes a
+              bulk-string reply; a missing or expired value becomes a null bulk string. GET produces
+              no AOF entry.
+            </p>
+          </div>
+        </section>
+
+        <section id="protocol">
+          <h2>4. RESP: bytes, values, and framing</h2>
+          <p>
+            RESP2 uses a one-byte marker and CRLF-delimited headers. Bulk strings are
+            length-prefixed, so their contents can contain arbitrary bytes, including CRLF and zero
+            bytes.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>RESP kind</th>
+                <th>Example bytes</th>
+                <th>Meaning</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Simple string</td>
+                <td><code>+OK\r\n</code></td>
+                <td>Short text response.</td>
+              </tr>
+              <tr>
+                <td>Error</td>
+                <td><code>-ERR message\r\n</code></td>
+                <td>Error response.</td>
+              </tr>
+              <tr>
+                <td>Integer</td>
+                <td><code>:42\r\n</code></td>
+                <td>Integer reply.</td>
+              </tr>
+              <tr>
+                <td>Bulk string</td>
+                <td><code>$3\r\ncat\r\n</code></td>
+                <td>Length followed by exactly that many bytes.</td>
+              </tr>
+              <tr>
+                <td>Null bulk</td>
+                <td><code>$-1\r\n</code></td>
+                <td>Missing value, such as GET of a missing key.</td>
+              </tr>
+              <tr>
+                <td>Array</td>
+                <td><code>*2\r\n$4\r\nECHO\r\n$2\r\nhi\r\n</code></td>
+                <td>Two bulk values; this is a command with two arguments.</td>
+              </tr>
+            </tbody>
+          </table>
+          <h3>Inside <code>RespParser</code></h3>
+          <p>
+            <code>feed(chunk)</code> joins the new bytes to the previous tail, then repeatedly calls
+            the value parser from the current offset. A parsed result contains both the value and
+            the byte offset just after it. If the parser reaches an incomplete header or body, it
+            stops and retains the unfinished tail. That one design handles both packet splitting and
+            pipelining.
+          </p>
+          <p>
+            Bulk-string parsing waits until the declared body and its trailing CRLF have arrived. It
+            copies the finished body into a new Buffer, so a small stored value does not keep a much
+            larger network buffer alive. Array parsing waits for every nested element before
+            returning the array.
+          </p>
+          <h3>Decode a request by hand</h3>
+          <pre><code>*2\r\n        array has 2 elements
+$4\r\n        first bulk string has 4 bytes
+ECHO\r\n      the 4 command bytes, then the bulk terminator
+$2\r\n        second bulk string has 2 bytes
+hi\r\n        the 2 argument bytes, then the bulk terminator</code></pre>
+          <p>
+            The parser does not split on every CRLF. It reads the declared length and skips exactly
+            that many bytes for a bulk body. If the body contains CRLF, those bytes remain part of
+            the value.
+          </p>
+          <p>
+            Protocol limits reject unreasonable bulk, array, and inline lengths. Integer parsing
+            uses JavaScript numbers only while they are safe; RESP integer replies can use
+            <code>bigint</code> within signed 64-bit limits. Protocol failures throw
+            <code>RespProtocolError</code>. The server sends a protocol error and closes that
+            connection because it can no longer trust frame boundaries.
+          </p>
+          <p>
+            <code>encode()</code> writes the marker and length for each reply type. A recursive
+            writer supports arrays. <code>toArgv()</code> is deliberately stricter than a general
+            RESP parser: Redis commands here must be arrays of non-null bulk strings. The parser
+            also supports inline text commands for tools such as telnet; AOF and replication use
+            strict RESP array mode.
+          </p>
+        </section>
+
+        <section id="server">
+          <h2>5. TCP server, client state, and transactions</h2>
+          <h3>Starting the server</h3>
+          <p>
+            <code>startServer(options)</code> constructs a <code>Keyspace</code>, a pending-write
+            batch, optional AOF replay, and a <code>Replication</code> object. It then registers a
+            TCP connection handler. On shutdown, it clears the expiry timer and closes replication
+            and persistence resources.
+          </p>
+          <p>
+            The <code>pending</code> list batches write commands. The keyspace's
+            <code>onExpire</code> callback adds a <code>DEL</code> to that list.
+            <code>flush()</code> drains the batch, appends it to the AOF if enabled, then feeds
+            replication. For client traffic the flush happens before sending the reply.
+          </p>
+          <h3>Per-client transaction state</h3>
+          <p>
+            Each client connection has three transaction fields: a nullable command queue, a flag
+            for queue-time errors, and a <code>Watch</code> object. Outside <code>MULTI</code>,
+            commands run immediately. Inside <code>MULTI</code>, valid commands are queued and
+            receive <code>QUEUED</code>.
+          </p>
+          <ul>
+            <li><code>MULTI</code> starts a fresh queue.</li>
+            <li>
+              Wrong command names or arity errors discovered while queueing mark the transaction
+              failed. <code>EXEC</code> then returns <code>EXECABORT</code>.
+            </li>
+            <li>
+              <code>EXEC</code> checks queue failure and watched-key changes, clears
+              transaction/watch state, and otherwise runs queued commands in order.
+            </li>
+            <li><code>DISCARD</code> clears the queue without running it.</li>
+            <li>
+              <code>WATCH</code> records keys before the transaction. A relevant change makes
+              <code>EXEC</code> return a null result and skip the queue.
+            </li>
+            <li><code>UNWATCH</code> and connection close unregister watched keys.</li>
+          </ul>
+          <p>
+            Atomic execution here follows from synchronous handlers: while <code>EXEC</code> maps
+            over its command queue, no other socket callback can run in the middle. Runtime command
+            errors can still appear as individual replies inside the EXEC array; queue-time
+            validation errors are what cause the whole transaction to abort.
+          </p>
+          <h3>Replication routing and read-only replicas</h3>
+          <p>
+            Replication commands are offered to the replication service first. A replica rejects
+            commands marked as writes in the command table. A connection that becomes a replica
+            through PSYNC no longer gets ordinary client replies; it sends acknowledgements to the
+            primary. The special PSYNC path flushes earlier writes before sending the sync header
+            and data.
+          </p>
+        </section>
+
+        <section id="commands">
+          <h2>6. Command table and handlers</h2>
+          <p>
+            The command registry is a list of objects with a lower-case name, arity, optional write
+            flag, and handler. A positive arity means the exact number of arguments including the
+            command name. A negative arity means at least the absolute value: for example,
+            <code>LPUSH</code> needs a command name, key, and one or more values.
+          </p>
+          <p>
+            <code>checkCommand()</code> finds an unknown command or wrong-arity error. Server-owned
+            commands can supply their arity from <code>SERVER_ARITY</code>.
+            <code>dispatch()</code> runs the handler and translates an internal
+            <code>WrongTypeError</code> into the Redis-style <code>WRONGTYPE</code> response.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Command family</th>
+                <th>Commands implemented in the registry</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Basic and strings</td>
+                <td>
+                  <code>PING</code>, <code>ECHO</code>, <code>GET</code>, <code>SET</code>,
+                  <code>INCR</code>, <code>DEL</code>, <code>EXISTS</code>, <code>DBSIZE</code>
+                </td>
+              </tr>
+              <tr>
+                <td>Expiry</td>
+                <td>
+                  <code>EXPIRE</code>, <code>PEXPIRE</code>, <code>EXPIREAT</code>,
+                  <code>PEXPIREAT</code>, <code>TTL</code>, <code>PTTL</code>, <code>PERSIST</code>
+                </td>
+              </tr>
+              <tr>
+                <td>Lists</td>
+                <td>
+                  <code>LPUSH</code>, <code>RPUSH</code>, <code>LPOP</code>, <code>RPOP</code>,
+                  <code>LLEN</code>, <code>LRANGE</code>
+                </td>
+              </tr>
+              <tr>
+                <td>Hashes</td>
+                <td>
+                  <code>HSET</code>, <code>HGET</code>, <code>HDEL</code>, <code>HGETALL</code>,
+                  <code>HLEN</code>, <code>HEXISTS</code>
+                </td>
+              </tr>
+              <tr>
+                <td>Sets</td>
+                <td>
+                  <code>SADD</code>, <code>SREM</code>, <code>SMEMBERS</code>,
+                  <code>SISMEMBER</code>, <code>SCARD</code>
+                </td>
+              </tr>
+              <tr>
+                <td>Sorted sets</td>
+                <td>
+                  <code>ZADD</code>, <code>ZINCRBY</code>, <code>ZREM</code>, <code>ZSCORE</code>,
+                  <code>ZCARD</code>, <code>ZRANK</code>, <code>ZRANGE</code>,
+                  <code>ZRANGEBYSCORE</code>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <h3>Shared command helpers</h3>
+          <ul>
+            <li>
+              <code>lookup()</code> reads a key and throws on a type mismatch.
+              <code>lookupOrCreate()</code> creates an empty collection if the key is missing.
+            </li>
+            <li>
+              <code>setCommand()</code> parses SET options, checks NX/XX conditions, applies TTL,
+              and stores the value.
+            </li>
+            <li>
+              <code>push()</code> and <code>pop()</code> implement the shared behavior behind the
+              left/right list operations.
+            </li>
+            <li>
+              <code>expire()</code> and <code>ttl()</code> share time-unit behavior across seconds
+              and milliseconds variants.
+            </li>
+            <li>
+              <code>parseInt64()</code>, <code>parseScore()</code>, and
+              <code>parseBound()</code> enforce Redis-like numeric syntax and ranges.
+            </li>
+            <li>
+              <code>indexRange()</code> converts negative indexes and clamps ranges for LRANGE and
+              ZRANGE.
+            </li>
+            <li>
+              <code>key()</code> and <code>fromKey()</code> convert between key bytes and latin1
+              strings without losing byte values.
+            </li>
+          </ul>
+          <h3>Mutation tracking and AOF normalization</h3>
+          <p>
+            The keyspace observes calls such as set, delete, and expiry changes. It cannot observe
+            an in-place <code>Map</code>, <code>Set</code>, array, or sorted-set mutation, so those
+            command handlers call <code>db.touch(key)</code> when appropriate. This makes WATCH
+            behavior explicit at the mutation site.
+          </p>
+          <p>
+            <code>aofEntries()</code> receives the original arguments, the reply, and the keyspace.
+            It drops reads, errors, and no-op writes. It rewrites relative expirations into absolute
+            expiration timestamps so restart does not reset the remaining TTL. An expiration that
+            already removed its key is recorded as DEL.
+          </p>
+        </section>
+
+        <section id="keyspace">
+          <h2>7. Keyspace, expiration, and WATCH</h2>
+          <p>
+            The keyspace has a <code>values</code> map and an <code>expires</code> map. Values are
+            typed JavaScript values; expiry metadata is stored separately as absolute Unix
+            millisecond timestamps. Keys with no TTL have no entry in the expiry map.
+          </p>
+          <p>
+            Redis keys are bytes. JavaScript Map keys are strings, so this project uses latin1 as a
+            reversible byte-to-character mapping: byte 0 through 255 maps to one code point and
+            converting back preserves the original bytes. Hash fields and set members use the same
+            technique.
+          </p>
+          <h3>Lazy expiration</h3>
+          <p>
+            Whenever a command reads through <code>get()</code> or checks existence through
+            <code>has()</code>, the keyspace checks its deadline. An expired key behaves as absent
+            immediately. On a primary, the key is deleted and <code>onExpire</code> notifies the
+            server so its deletion can be persisted and replicated.
+          </p>
+          <h3>Active expiration</h3>
+          <p>
+            Lazy expiration leaves unread expired values allocated. The server therefore runs
+            <code>activeExpireCycle()</code> every 100 milliseconds. Each sweep checks up to 20 keys
+            that have a TTL. If more than one quarter of those checked were expired, it continues
+            with another batch, stopping when the sample is mostly live or a time budget is reached.
+            An iterator cursor carries progress between cycles.
+          </p>
+          <h3>Primary and replica expiry behavior</h3>
+          <p>
+            A replica hides an expired key from reads but does not delete it locally. The primary is
+            responsible for deciding when the key is removed and sends that deletion to replicas.
+            This keeps replicas from making independent timing decisions and drifting away from the
+            primary's dataset.
+          </p>
+          <h3>WATCH bookkeeping</h3>
+          <p>
+            A <code>Watch</code> stores keys watched by one client plus whether each was already
+            expired when WATCH happened. The keyspace also stores reverse links from key to watching
+            clients. <code>touch()</code> marks watchers dirty after a change. When a watcher
+            unregisters, reverse links are removed to avoid retaining unused transaction state.
+          </p>
+          <p>
+            Expiry has a special case: if a key was already expired when watched, later physical
+            cleanup alone should not count as a new change. If it was alive at WATCH and expires
+            before EXEC, the watch fails. Snapshot replacement marks existing watchers dirty because
+            the whole dataset changes.
+          </p>
+          <h3>Loading mode</h3>
+          <p>
+            <code>loading</code> pauses expiry while an AOF is replayed or a snapshot is applied.
+            Imagine a short-lived key followed by an INCR in the original log: the key was alive for
+            that INCR at the time of the write. Replaying after a long shutdown should run the same
+            operation sequence, then let normal TTL behavior remove the key if its deadline passed.
+          </p>
+        </section>
+
+        <section id="types">
+          <h2>8. Data structures</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Redis value type</th>
+                <th>JavaScript representation</th>
+                <th>Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>String</td>
+                <td><code>Buffer</code></td>
+                <td>Values remain binary-safe.</td>
+              </tr>
+              <tr>
+                <td>List</td>
+                <td><code>Buffer[]</code></td>
+                <td>
+                  LPUSH rebuilds the head in-place to avoid spreading a huge argument list onto the
+                  call stack; arrays make head operations O(n).
+                </td>
+              </tr>
+              <tr>
+                <td>Hash</td>
+                <td><code>Map&lt;string, Buffer&gt;</code></td>
+                <td>Field names use the reversible latin1 key mapping.</td>
+              </tr>
+              <tr>
+                <td>Set</td>
+                <td><code>Set&lt;string&gt;</code></td>
+                <td>
+                  Members use latin1 strings, preserving bytes and providing direct membership
+                  checks.
+                </td>
+              </tr>
+              <tr>
+                <td>Sorted set</td>
+                <td><code>SortedSet</code></td>
+                <td>Member-to-score map plus a skip list ordered by score then member.</td>
+              </tr>
+            </tbody>
+          </table>
+          <h3>Skip list mechanics</h3>
+          <p>
+            A skip list is a sorted bottom-level linked list with additional forward links that jump
+            farther ahead. Each inserted node gets a random height. This implementation promotes a
+            node to another level with probability 0.25 and caps height at 32, matching Redis's
+            design parameters.
+          </p>
+          <p>
+            Each forward link carries a <strong>span</strong>: how many level-zero nodes it skips.
+            Search descends from the top level, moving forward while the next node sorts before the
+            target. During insertion, the algorithm remembers the predecessor at every level and how
+            many nodes were traversed. It then splices in the new node and adjusts spans. Removal
+            finds those same predecessors, joins their links around the removed node, and decreases
+            spans.
+          </p>
+          <p>
+            The sort order is lexicographic by (score, member). For equal scores, the member string
+            breaks ties, matching bytewise member ordering after latin1 conversion. Spans support
+            rank queries without scanning from the head: <code>rank()</code> adds spans while
+            walking, and <code>rangeByRank()</code> uses spans to reach the start index before
+            reading sequentially.
+          </p>
+          <figure>
+            <pre><code>Top:    HEAD -------------------------------> [8, amy]
+        (jumps over 4 members)
+
+Middle: HEAD --------> [4, zoe] -----------> [8, amy] ----> [9, lee]
+        (2 members)     (2 members)           (1 member)
+
+Base:   HEAD -> [2, ben] -> [4, zoe] -> [6, ivy] -> [8, amy] -> [9, lee]
+        Every member appears here, in sorted order.</code></pre>
+            <figcaption>
+              Illustrative skip list. Node heights are randomized. Each labeled jump's span counts
+              the base-level members it crosses.
+            </figcaption>
+          </figure>
+          <p>
+            To insert a member, the algorithm searches top-down and remembers the predecessor at
+            every level. Those predecessors are where the new node's forward links are spliced in.
+            Spans are split around the new node; spans at levels that skip over it increase by one.
+            Removal joins those links again and adjusts the spans. The search path is what lets rank
+            counts be updated without recounting the whole set.
+          </p>
+          <p>
+            <code>SortedSet</code> wraps the skip list with a Map. The Map gives direct score lookup
+            for ZSCORE; the skip list supplies order, rank, and ranges. When an existing member's
+            score changes, its old skip-list node is removed before a new one is inserted. A member
+            with the same score is unchanged.
+          </p>
+        </section>
+
+        <section id="aof">
+          <h2>9. Persistence: append-only file</h2>
+          <p>
+            The AOF is a sequence of RESP-encoded commands. It stores operations rather than a
+            memory dump. On restart, the server parses the file and replays each complete command
+            against a fresh keyspace through the regular command dispatcher.
+          </p>
+          <h3>Writing and fsync options</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>Policy</th>
+                <th>What the code does</th>
+                <th>Trade-off</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>always</code></td>
+                <td>Calls fsync after each batch append.</td>
+                <td>Most durable setting; adds disk latency to writes.</td>
+              </tr>
+              <tr>
+                <td><code>everysec</code></td>
+                <td>Schedules an fsync once a second.</td>
+                <td>
+                  Balances throughput and durability; exact loss depends on OS and device behavior.
+                </td>
+              </tr>
+              <tr>
+                <td><code>no</code></td>
+                <td>Does not explicitly schedule fsync.</td>
+                <td>Leaves flush timing to the operating system.</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>
+            Appending is synchronous: the server writes the bytes before returning a success reply.
+            That means the acknowledged command reached the operating system's file write path;
+            fsync controls when data is forced from the OS cache to durable storage. If a write
+            fails, the error propagates rather than silently acknowledging a write that was not
+            logged.
+          </p>
+          <h3>Three recovery cases</h3>
+          <div class="trace">
+            <div class="trace-step">
+              <span class="number">1</span>
+              <p>
+                <strong>Crash between commands:</strong> the file ends after a complete RESP frame.
+                Replay applies every complete frame.
+              </p>
+            </div>
+            <div class="trace-step">
+              <span class="number">2</span>
+              <p>
+                <strong>Crash during the last append:</strong> the final frame can be incomplete.
+                Replay truncates that trailing fragment and retains the earlier complete commands.
+              </p>
+            </div>
+            <div class="trace-step">
+              <span class="number">3</span>
+              <p>
+                <strong>Damage in the middle:</strong> corruption before the tail stops startup.
+                Skipping a damaged command could silently rebuild the wrong dataset.
+              </p>
+            </div>
+          </div>
+          <p>
+            The fsync policy affects power-loss durability, not RESP completeness. With
+            <code>everysec</code> or <code>no</code>, recent writes may still be in operating-system
+            or device caches when power fails.
+          </p>
+          <h3>Replay and crash recovery</h3>
+          <p>
+            <code>replayAof()</code> parses the entire file in strict protocol mode. An invalid
+            complete command or damage before the end is treated as corruption and prevents startup.
+            A final command cut off by a crash is different: the parser reports unconsumed bytes,
+            and replay truncates just that incomplete tail. Earlier complete commands are still
+            applied.
+          </p>
+          <p>
+            TTL writes are stored as absolute PEXPIREAT commands. This prevents a restart from
+            granting the key its original full relative TTL again. The loading flag pauses
+            expiration while replay commands run, preserving their original logical order.
+          </p>
+          <div class="callout">
+            <strong>Current scope:</strong> AOF rewrite/compaction is not implemented. The file
+            grows as successful writes are appended.
+          </div>
+        </section>
+
+        <section id="replication">
+          <h2>10. Primary/replica replication</h2>
+          <p>
+            <code>Replication</code> coordinates both roles. A primary keeps a replication ID, a
+            byte offset, a backlog, and a set of replica connections. A replica owns a
+            <code>PrimaryLink</code> that connects upstream, performs the handshake, applies a sync,
+            reads the command stream, sends acknowledgements, and retries after a disconnect.
+          </p>
+          <h3>Full synchronization</h3>
+          <p>
+            When a replica cannot continue from its known history, the primary sends a FULLRESYNC
+            header and a snapshot payload. This implementation's snapshot is not an RDB file.
+            <code>snapshot()</code> converts the keyspace into commands: strings become SET, lists
+            become RPUSH, hashes become HSET, sets become SADD, and sorted sets become ZADD. Keys
+            with expiry also get PEXPIREAT. Large collections are split into commands of bounded
+            element count.
+          </p>
+          <p>
+            The replica reads the advertised byte count, parses the command payload, clears its old
+            keyspace for a full sync, pauses expiry during application, and dispatches the snapshot
+            commands. The snapshot format is easy to reuse with the normal command engine, but this
+            project expects a redis-ts primary rather than a general Redis server that sends an RDB
+            dump.
+          </p>
+          <h3>Partial synchronization and the backlog</h3>
+          <p>
+            <code>Backlog</code> is a fixed-size circular byte array. Appending bytes advances the
+            overall offset. When it fills, new bytes overwrite the oldest ones. A replica sends its
+            replication ID and the next offset it needs in PSYNC. If the ID matches the primary's
+            current or eligible previous history and all missing bytes remain in the ring buffer,
+            the primary replies CONTINUE and sends only those bytes. Otherwise it falls back to full
+            sync.
+          </p>
+          <div class="memory-card">
+            <h4>Offset example</h4>
+            <p>
+              Suppose the primary has sent 1,000 stream bytes. Its offset is 1,000. A replica that
+              has applied through byte 960 asks for byte 961. If the backlog still contains every
+              byte from 961 through 1,000 and the replication IDs match, only those 40 bytes are
+              resent. If byte 961 has been overwritten, the primary must send a full snapshot.
+            </p>
+          </div>
+          <p>
+            Offsets count encoded stream bytes, with the next needed byte at
+            <code>offset + 1</code>. The ring buffer has three key values: <code>start</code> is the
+            physical index of the oldest byte, <code>held</code> is the number of retained bytes,
+            and <code>offset</code> is the total stream position. If the requested range wraps
+            across the buffer's end, <code>since()</code> concatenates the two physical segments in
+            logical order.
+          </p>
+          <h3>Following, acknowledgements, and promotion</h3>
+          <p>
+            The upstream connection runs PING, REPLCONF listening-port, REPLCONF capa, then PSYNC.
+            After sync, the replica periodically reports its offset using REPLCONF ACK. Incoming
+            stream bytes are parsed incrementally. Non-REPLCONF commands are applied to the keyspace
+            and the original bytes are passed into the local backlog, allowing a replica to have
+            downstream replicas too.
+          </p>
+          <p>
+            If the socket closes, the replica retries after a short delay. The backlog enables
+            partial catch-up if the primary still has the missing history. If the old primary is
+            promoted with REPLICAOF NO ONE, replication IDs shift so a replica that shares the
+            recent history can potentially continue. ROLE reports whether this server is primary or
+            replica and includes connection/offset information.
+          </p>
+          <p>
+            The primary sends periodic PINGs when it has replicas. This implementation writes stream
+            bytes directly to replica sockets; it does not yet impose Redis's slow-replica buffer
+            limit.
+          </p>
+        </section>
+
+        <section id="tests">
+          <h2>11. Tests: what confidence comes from where</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>File or folder</th>
+                <th>What it verifies</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>test/unit/resp.test.ts</code></td>
+                <td>
+                  Every RESP kind, split packets, all split points, pipelining, binary values,
+                  inline input, malformed frames, and encoding.
+                </td>
+              </tr>
+              <tr>
+                <td><code>test/unit/commands.test.ts</code></td>
+                <td>
+                  Command outputs, argument checks, type errors, numeric boundaries, TTL behavior,
+                  and collection mutations.
+                </td>
+              </tr>
+              <tr>
+                <td><code>test/unit/keyspace.test.ts</code></td>
+                <td>Active expiry sweeps and persist/TTL helpers, with fake time.</td>
+              </tr>
+              <tr>
+                <td><code>test/unit/skiplist.test.ts</code></td>
+                <td>
+                  Ordering and random insert/remove operations compared with a sorted-array
+                  reference.
+                </td>
+              </tr>
+              <tr>
+                <td><code>test/unit/aof.test.ts</code></td>
+                <td>
+                  Rebuilding data types, filtering no-op writes, preserving TTL, truncating
+                  incomplete tails, and rejecting interior corruption.
+                </td>
+              </tr>
+              <tr>
+                <td><code>test/unit/replication.test.ts</code></td>
+                <td>
+                  Ring-buffer offsets and wrapping, snapshot reconstruction, binary values,
+                  expirations, and replica deletion behavior.
+                </td>
+              </tr>
+              <tr>
+                <td><code>test/integration/server.test.ts</code></td>
+                <td>
+                  Real sockets, split and pipelined requests, inline requests, protocol errors,
+                  command replies, and active expiry.
+                </td>
+              </tr>
+              <tr>
+                <td><code>test/integration/replication.test.ts</code></td>
+                <td>
+                  Full sync, live writes, read-only behavior, expiry propagation, partial/full
+                  resync, promotion, chained replicas, and AOF on replicas.
+                </td>
+              </tr>
+              <tr>
+                <td><code>test/integration/crash.test.ts</code></td>
+                <td>
+                  Starts a process with AOF, acknowledges writes, terminates it, and checks
+                  recovered data after restart.
+                </td>
+              </tr>
+              <tr>
+                <td><code>test/diff/differential.test.ts</code></td>
+                <td>
+                  Compares the same requests against a real Redis reference; fixed scenarios and
+                  seeded random cases make compatibility bugs reproducible.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p>
+            The differential harness uses a lightweight RESP client. The reference database is
+            database 15 and must be empty because scenarios flush it between runs. Locally the
+            differential suite can skip if Redis is absent; if <code>REDIS_URL</code> is configured,
+            failure to connect is treated as an error. The CI workflow starts Redis 7 in a service
+            container and runs lint, typecheck, and tests.
+          </p>
+          <p>
+            Useful project commands are <code>npm run lint</code>, <code>npm run typecheck</code>,
+            <code>npm test</code>, and <code>npm run build</code>. The test config selects Node and
+            includes <code>test/**/*.test.ts</code>. TypeScript uses strict checks, including
+            unchecked-index awareness and explicit return checks.
+          </p>
+        </section>
+
+        <section id="run">
+          <h2>12. Run and configure the server</h2>
+          <p>
+            Requires Node.js 22.12 or later. Install dependencies with <code>npm install</code>,
+            then run <code>npm run dev</code>. The server listens on port 6380 by default. In
+            another terminal, try <code>redis-cli -p 6380 PING</code>.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Environment setting</th>
+                <th>Effect</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>PORT</code></td>
+                <td>Listening port; default 6380.</td>
+              </tr>
+              <tr>
+                <td><code>APPENDONLY=yes</code></td>
+                <td>Enable AOF persistence.</td>
+              </tr>
+              <tr>
+                <td><code>AOF_PATH</code></td>
+                <td>AOF location; default <code>appendonly.aof</code>.</td>
+              </tr>
+              <tr>
+                <td><code>APPENDFSYNC</code></td>
+                <td><code>always</code>, <code>everysec</code>, or <code>no</code>.</td>
+              </tr>
+              <tr>
+                <td><code>REPLICAOF="host port"</code></td>
+                <td>Start as a replica of that primary.</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>The next example uses POSIX shell syntax (Linux, macOS, or WSL):</p>
+          <pre><code>npm install
+npm run dev
+
+# Enable persistence with the default once-per-second fsync policy
+APPENDONLY=yes npm run dev
+
+# Start a replica on another port
+PORT=6381 REPLICAOF="127.0.0.1 6380" npm run dev</code></pre>
+          <p>In PowerShell, set environment variables like this before starting the server:</p>
+          <pre><code>$env:APPENDONLY = "yes"
+$env:PORT = "6381"
+$env:REPLICAOF = "127.0.0.1 6380"
+npm run dev</code></pre>
+          <p>
+            The start command for compiled JavaScript is <code>npm run build</code> followed by
+            <code>npm start</code>. Use <code>docker compose up -d</code> to start the local
+            reference Redis used by differential tests.
+          </p>
+        </section>
+
+        <section id="limits">
+          <h2>13. Scope and limitations</h2>
+          <p>
+            This repository implements a useful Redis subset, not the complete Redis server. RESP3,
+            pub/sub, blocking list commands, key glob/scan commands, AOF compaction, maxmemory
+            eviction, INFO, Redis Cluster, and RDB snapshots are outside the current code.
+            Replication snapshots use commands and are designed for redis-ts peers.
+          </p>
+          <p>
+            Some implementation choices favor learning and clarity. AOF append is synchronous; a
+            full snapshot is materialized in memory; lists use JavaScript arrays; inline mode splits
+            plain text on whitespace; and slow replicas do not yet have a bounded pending-output
+            buffer. These choices matter when evaluating performance or interoperability outside the
+            tested subset.
+          </p>
+          <div class="callout">
+            <strong>Compatibility boundary:</strong> support for one command does not mean every
+            Redis option or every edge case is implemented. The command handlers and differential
+            tests define the practical supported surface.
+          </div>
+        </section>
+
+        <section id="reading">
+          <h2>14. Suggested reading path</h2>
+          <ol>
+            <li>
+              <a href="../src/server.ts">Read server.ts</a> to see how services connect and how
+              sockets are handled.
+            </li>
+            <li>
+              <a href="../src/protocol/resp.ts">Read resp.ts</a> and trace one array of bulk strings
+              through the parser and encoder.
+            </li>
+            <li>
+              <a href="../src/store/keyspace.ts">Read keyspace.ts</a> for storage, expiration, and
+              WATCH mechanics.
+            </li>
+            <li>
+              <a href="../src/commands/index.ts">Read commands/index.ts</a> by command family;
+              follow each handler into the keyspace.
+            </li>
+            <li>
+              <a href="../src/datatypes/skiplist.ts">Read skiplist.ts</a> and sketch how one
+              insertion updates forward links and spans.
+            </li>
+            <li>
+              <a href="../src/persistence/aof.ts">Read aof.ts</a> to follow append, replay, and
+              incomplete-tail recovery.
+            </li>
+            <li>
+              Read <a href="../src/replication/backlog.ts">backlog.ts</a>,
+              <a href="../src/replication/snapshot.ts">snapshot.ts</a>, and then
+              <a href="../src/replication/replication.ts">replication.ts</a>.
+            </li>
+            <li>
+              For each module, read its unit test and then the integration test that exercises it
+              over TCP.
+            </li>
+          </ol>
+          <h3>Questions to check your understanding</h3>
+          <ul class="check">
+            <li>Why does a parser belong to each connection instead of being shared?</li>
+            <li>How can the parser tell that a bulk string body contains CRLF bytes?</li>
+            <li>
+              Why does a command handler call <code>touch()</code> after changing a hash in place?
+            </li>
+            <li>How do spans let the skip list find an item's rank?</li>
+            <li>Why does AOF replay pause expiration while it applies commands?</li>
+            <li>What exact condition lets PSYNC use a partial resync instead of a snapshot?</li>
+            <li>
+              Which tests compare behavior to real Redis, and which test only this implementation's
+              internal invariants?
+            </li>
+          </ul>
+        </section>
+
+        <footer>
+          <p>
+            This guide is part of the redis-ts repository. Follow the links to inspect the
+            implementation and tests directly. The code is the source of truth if implementation
+            details change.
+          </p>
+        </footer>
+      </main>
+    </div>
+    <script>
+      const progressFill = document.getElementById('progress-fill');
+      const sections = [...document.querySelectorAll('main > section[id]')];
+      const sectionLinks = [...document.querySelectorAll('nav a[href^="#"]')];
+
+      function updateProgress() {
+        const scrollable = document.documentElement.scrollHeight - window.innerHeight;
+        const progress = scrollable <= 0 ? 0 : (window.scrollY / scrollable) * 100;
+        progressFill.style.width = `${Math.min(100, Math.max(0, progress))}%`;
+      }
+
+      if ('IntersectionObserver' in window) {
+        const observer = new IntersectionObserver(
+          (entries) => {
+            const visible = entries
+              .filter((entry) => entry.isIntersecting)
+              .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+            if (!visible) return;
+            for (const link of sectionLinks) {
+              if (link.hash === `#${visible.target.id}`) {
+                link.setAttribute('aria-current', 'location');
+              } else {
+                link.removeAttribute('aria-current');
+              }
+            }
+          },
+          { rootMargin: '-15% 0px -70% 0px', threshold: [0, 0.2, 0.5] },
+        );
+        for (const section of sections) observer.observe(section);
+      }
+
+      window.addEventListener('scroll', updateProgress, { passive: true });
+      window.addEventListener('resize', updateProgress);
+      updateProgress();
+    </script>
+  </body>
+</html>

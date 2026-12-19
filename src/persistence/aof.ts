@@ -83,15 +83,40 @@ export function replayAof(
   } catch (err) {
     throw new AofCorruptError(`bad format in ${path}: ${(err as Error).message}`);
   }
+  // A transaction (MULTI ... EXEC) runs only once its EXEC is read.
+  let tx: Buffer[][] | null = null;
+  let txStart = 0;
+  let position = 0;
+  let commands = 0;
   for (const frame of frames) {
     const argv = toArgv(frame);
     if (argv === null || argv.length === 0) {
       throw new AofCorruptError(`bad format in ${path}: expected an array of bulk strings`);
     }
-    apply(argv);
+    const name = argv[0]!.toString('latin1').toLowerCase();
+    if (name === 'multi') {
+      tx = [];
+      txStart = position;
+    } else if (name === 'exec' && tx) {
+      tx.forEach(apply);
+      commands += tx.length;
+      tx = null;
+    } else if (tx) {
+      tx.push(argv);
+    } else {
+      apply(argv);
+      commands++;
+    }
+    position += encode(frame).length; // the file is ours, so written exactly as encode does
   }
 
-  const truncatedBytes = parser.pending;
-  if (truncatedBytes > 0) fs.truncateSync(path, data.length - truncatedBytes);
-  return { commands: frames.length, truncatedBytes };
+  // Byte offsets come from re-encoding, so check them before cutting anything off the user's file.
+  if (position !== data.length - parser.pending) {
+    throw new AofCorruptError(`bad format in ${path}: commands not in the expected encoding`);
+  }
+  // A transaction a crash cut short is dropped whole, as Redis does, as is a half-written command.
+  const keep = tx ? txStart : data.length - parser.pending;
+  const truncatedBytes = data.length - keep;
+  if (truncatedBytes > 0) fs.truncateSync(path, keep);
+  return { commands, truncatedBytes };
 }

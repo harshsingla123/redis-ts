@@ -26,9 +26,16 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   if (!reference) return;
-  await theirs.send(['FLUSHDB']);
+  await reset();
   theirs.close();
 });
+
+/** Empties database 15, first ending any MULTI or WATCH a scenario left open on our connection. */
+async function reset(): Promise<void> {
+  await theirs.send(['DISCARD']);
+  await theirs.send(['UNWATCH']);
+  await theirs.send(['FLUSHDB']);
+}
 
 /** A command as text split on spaces, or as an argument list for empty or binary arguments. */
 type Step = string | Arg[];
@@ -38,27 +45,240 @@ type Step = string | Arg[];
  * failure shows all the differences in the scenario at once.
  */
 async function compare(steps: Step[]): Promise<string[]> {
-  await theirs.send(['FLUSHDB']);
+  await reset();
   const ours = await startOurs();
+  // "@2 ..." runs on a second client (to break another client's WATCH); "@sleep ms" waits.
+  const theirs2 = await Client.connect(reference!.port, reference!.host);
+  await theirs2.send(['SELECT', '15']);
+  const ours2 = await Client.connect(ours.port);
   const mismatches: string[] = [];
+  let queued: string[] = []; // names of the commands in the open MULTI, to compare EXEC's replies
   try {
     for (const step of steps) {
-      const args = typeof step === 'string' ? step.split(' ') : step;
-      const want = show(await theirs.send(args));
-      const got = show(await ours.client.send(args));
-      if (!sameReply(args[0]!.toString(), got, want)) {
+      let args = typeof step === 'string' ? step.split(' ') : step;
+      if (args[0] === '@sleep') {
+        await new Promise((resolve) => setTimeout(resolve, Number(args[1])));
+        continue;
+      }
+      const second = args[0] === '@2';
+      if (second) args = args.slice(1);
+      const want = show(await (second ? theirs2 : theirs).send(args));
+      const got = show(await (second ? ours2 : ours.client).send(args));
+      const name = args[0]!.toString().toLowerCase();
+      const same =
+        name === 'exec' && Array.isArray(want) && Array.isArray(got) && want.length === got.length
+          ? want.every((w, i) => sameReply(queued[i] ?? '', got[i]!, w))
+          : sameReply(name, got, want);
+      if (!same) {
         mismatches.push(
-          `${describeCommand(args)}\n  redis:    ${JSON.stringify(want)}\n  redis-ts: ${JSON.stringify(got)}`,
+          `${second ? '@2 ' : ''}${describeCommand(args)}\n  redis:    ${JSON.stringify(want)}\n  redis-ts: ${JSON.stringify(got)}`,
         );
       }
+      if (!second && want === '+QUEUED') queued.push(name);
+      if (!second && ['multi', 'exec', 'discard'].includes(name)) queued = [];
     }
   } finally {
+    theirs2.close();
+    ours2.close();
     await ours.stop();
   }
   return mismatches;
 }
 
 const scenarios: Record<string, Step[]> = {
+  transactions: [
+    'MULTI',
+    'SET a 1',
+    'INCR a',
+    'LPUSH l x y',
+    'GET a',
+    'EXEC',
+    'GET a',
+    'MULTI',
+    'SET b 1',
+    'DISCARD',
+    'GET b',
+    'EXEC',
+    'DISCARD',
+    'MULTI',
+    'MULTI',
+    'WATCH a',
+    'SET c 1',
+    'EXEC',
+    'GET c',
+    'MULTI',
+    'EXEC',
+    'multi',
+    'SMEMBERS nothing',
+    'TTL a',
+    'exec',
+  ],
+  'transaction errors': [
+    'MULTI',
+    'SET a 1',
+    'NOSUCHCOMMAND x',
+    'GET',
+    'EXEC',
+    'GET a',
+    'MULTI',
+    'SET a 1',
+    'SET a',
+    'EXEC',
+    'GET a',
+    'SET s str',
+    'MULTI',
+    'LPUSH s x',
+    'INCR s',
+    'SET s other',
+    'ZADD z 1 m',
+    'ZADD z x m',
+    'EXEC',
+    'GET s',
+    'ZRANGE z 0 -1 WITHSCORES',
+    'MULTI',
+    'EXEC extra',
+    'DISCARD extra',
+    'EXEC',
+    'WATCH',
+    'UNWATCH extra',
+  ],
+  watch: [
+    'SET a 1',
+    'WATCH a',
+    'SET a 2',
+    'MULTI',
+    'SET b 1',
+    'EXEC',
+    'GET b',
+    'WATCH a',
+    'MULTI',
+    'SET b 2',
+    'EXEC',
+    'GET b',
+    'WATCH a',
+    '@2 SET a 3',
+    'MULTI',
+    'SET b 3',
+    'EXEC',
+    'GET b',
+    'WATCH a missing',
+    '@2 SET missing now',
+    'MULTI',
+    'SET b 4',
+    'EXEC',
+    'WATCH a',
+    'UNWATCH',
+    '@2 SET a 4',
+    'MULTI',
+    'SET b 5',
+    'EXEC',
+    'WATCH a',
+    '@2 SET a 5',
+    'MULTI',
+    'DISCARD',
+    'MULTI',
+    'SET b 6',
+    'EXEC',
+    'GET b',
+    'WATCH b',
+    'MULTI',
+    'UNWATCH',
+    'SET b 7',
+    'EXEC',
+  ],
+  'watch: what counts as a change': [
+    'SADD s m',
+    'HSET h f v',
+    'ZADD z 1 m',
+    'RPUSH l x',
+    'SET p v',
+    'WATCH s',
+    '@2 SADD s m',
+    'MULTI',
+    'PING',
+    'EXEC',
+    'WATCH s',
+    '@2 SREM s nope',
+    'MULTI',
+    'PING',
+    'EXEC',
+    'WATCH missing',
+    '@2 DEL missing',
+    '@2 LPOP missing',
+    '@2 HDEL missing f',
+    '@2 ZREM missing m',
+    'MULTI',
+    'PING',
+    'EXEC',
+    'WATCH z',
+    '@2 ZADD z 1 m',
+    '@2 ZINCRBY z 0 m',
+    'MULTI',
+    'PING',
+    'EXEC',
+    'WATCH p',
+    '@2 PERSIST p',
+    'MULTI',
+    'PING',
+    'EXEC',
+    'WATCH h',
+    '@2 HSET h f v',
+    'MULTI',
+    'PING',
+    'EXEC',
+    'WATCH z',
+    '@2 ZADD z 2 m',
+    'MULTI',
+    'PING',
+    'EXEC',
+    'WATCH l',
+    '@2 RPUSH l y',
+    'MULTI',
+    'PING',
+    'EXEC',
+    'WATCH l',
+    '@2 RPOP l',
+    'MULTI',
+    'PING',
+    'EXEC',
+    'WATCH p',
+    '@2 EXPIRE p 100',
+    'MULTI',
+    'PING',
+    'EXEC',
+    'WATCH p',
+    '@2 PERSIST p',
+    'MULTI',
+    'PING',
+    'EXEC',
+    'WATCH s',
+    '@2 SREM s m',
+    'MULTI',
+    'PING',
+    'EXEC',
+    'EXISTS s',
+  ],
+  'watch and expiry': [
+    'SET a 1 PX 50',
+    'WATCH a',
+    '@sleep 100',
+    'MULTI',
+    'PING',
+    'EXEC',
+    'SET b 1 PX 50',
+    '@sleep 100',
+    'WATCH b',
+    'MULTI',
+    'PING',
+    'EXEC',
+    'SET c 1 PX 50',
+    '@sleep 100',
+    'WATCH c',
+    'GET c',
+    'MULTI',
+    'PING',
+    'EXEC',
+  ],
   connection: [
     'PING',
     'PING hello',
@@ -432,6 +652,9 @@ function generator(seed: number) {
     () => ['ZCARD', key()],
     () => ['ZRANGE', key(), index(), index(), ...(rand() < 0.5 ? [] : ['WITHSCORES'])],
     () => ['ZRANGEBYSCORE', key(), bound(), bound(), ...(rand() < 0.5 ? [] : ['WITHSCORES'])],
+    () => [pick(['MULTI', 'EXEC', 'DISCARD', 'UNWATCH'])],
+    () => ['WATCH', ...some(key)],
+    () => ['@2', 'SET', key(), value()],
   ];
   return () => pick(commands)();
 }

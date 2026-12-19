@@ -1,15 +1,18 @@
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
-import { aofEntries, commands, dispatch } from './commands/index.js';
+import { aofEntries, checkCommand, commands, dispatch } from './commands/index.js';
 import { AppendOnlyFile, FSYNC_POLICIES, replayAof, type FsyncPolicy } from './persistence/aof.js';
 import { Replication, type Connection } from './replication/replication.js';
 import { snapshot } from './replication/snapshot.js';
-import { Keyspace } from './store/keyspace.js';
+import { Keyspace, Watch } from './store/keyspace.js';
 import {
   RespParser,
   RespProtocolError,
+  OK,
+  array,
   encode,
   error,
+  simple,
   toArgv,
   type RespValue,
 } from './protocol/resp.js';
@@ -31,6 +34,22 @@ export interface ServerOptions {
 }
 
 const READONLY = error("READONLY You can't write against a read only replica.");
+const QUEUED = simple('QUEUED');
+const EXECABORT = error('EXECABORT Transaction discarded because of previous errors.');
+const NOT_IN_MULTI = error('ERR Command not allowed inside a transaction');
+/** Arity of the commands the server handles itself, outside the command table. */
+const SERVER_ARITY: Record<string, number> = {
+  multi: 1,
+  exec: 1,
+  discard: 1,
+  watch: -2,
+  unwatch: 1,
+  replicaof: 3,
+  slaveof: 3,
+  role: 1,
+  replconf: -1,
+  psync: -3,
+};
 
 /**
  * Starts the TCP server. Each connection gets its own RESP parser, because a command can be split
@@ -74,7 +93,12 @@ export function startServer(options: ServerOptions = {}): net.Server {
         }
         // Expiry is paused while the primary's commands run: they must see the keys it saw.
         db.loading = true;
-        for (const argv of received) pending.push(...aofEntries(argv, dispatch(argv, db), db));
+        for (const argv of received) {
+          const name = argv[0]!.toString('latin1').toLowerCase();
+          // A transaction's markers go to our own AOF too, so it stays whole there.
+          if (name === 'multi' || name === 'exec') pending.push(argv);
+          else pending.push(...aofEntries(argv, dispatch(argv, db), db));
+        }
         db.loading = false;
         flush();
       },
@@ -100,7 +124,81 @@ export function startServer(options: ServerOptions = {}): net.Server {
     const peer = `${socket.remoteAddress ?? 'unknown'}:${socket.remotePort ?? 0}`;
     const parser = new RespParser();
     const conn: Connection = { socket, listeningPort: 0 };
+    // MULTI state: queued commands (null outside MULTI), whether queueing hit an error, WATCHes.
+    const tx = { queue: null as Buffer[][] | null, failed: false, watch: new Watch() };
     say(`client connected: ${peer}`);
+
+    const perform = (name: string, argv: Buffer[]): RespValue => {
+      if (name === 'unwatch') {
+        db.unwatch(tx.watch);
+        return OK;
+      }
+      return execute(name, argv, conn);
+    };
+
+    /** Runs or queues one command, with Redis' transaction rules. */
+    const run = (name: string, argv: Buffer[]): RespValue => {
+      const invalid = checkCommand(argv, SERVER_ARITY[name]);
+      if (tx.queue) {
+        // Errors found while queueing make EXEC fail as a whole (EXECABORT).
+        if (invalid && name === 'exec') {
+          // A malformed EXEC ends the transaction at once, as in Redis.
+          discard();
+          const reason = (invalid.value as string).replace(/^ERR /, '');
+          return error(`EXECABORT Transaction discarded because of: ${reason}`);
+        }
+        if (invalid) return ((tx.failed = true), invalid);
+        if (name === 'exec') return exec();
+        if (name === 'discard') return discard();
+        if (name === 'multi') return error('ERR MULTI calls can not be nested');
+        if (name === 'watch') return error('ERR WATCH inside MULTI is not allowed');
+        if (name === 'psync') return ((tx.failed = true), NOT_IN_MULTI);
+        if (repl.isReplica && commands.get(name)?.write) return ((tx.failed = true), READONLY);
+        tx.queue.push(argv);
+        return QUEUED;
+      }
+      if (invalid) return invalid;
+      switch (name) {
+        case 'multi':
+          tx.queue = [];
+          return OK;
+        case 'exec':
+          return error('ERR EXEC without MULTI');
+        case 'discard':
+          return error('ERR DISCARD without MULTI');
+        case 'watch':
+          for (const k of argv.slice(1)) db.watch(tx.watch, k.toString('latin1'));
+          return OK;
+        default:
+          return perform(name, argv);
+      }
+    };
+
+    const exec = (): RespValue => {
+      const queue = tx.queue ?? [];
+      const failed = tx.failed;
+      const watchFailed = db.watchFailed(tx.watch);
+      tx.queue = null;
+      tx.failed = false;
+      db.unwatch(tx.watch);
+      if (failed) return EXECABORT;
+      if (watchFailed) return array(null); // a watched key changed: nothing runs
+      const start = pending.length;
+      const replies = queue.map((argv) => perform(argv[0]!.toString('latin1').toLowerCase(), argv));
+      // Replicas and the AOF get the transaction whole or not at all, as in Redis.
+      if (pending.length - start > 1) {
+        pending.splice(start, 0, [Buffer.from('MULTI')]);
+        pending.push([Buffer.from('EXEC')]);
+      }
+      return array(replies);
+    };
+
+    const discard = (): RespValue => {
+      tx.queue = null;
+      tx.failed = false;
+      db.unwatch(tx.watch);
+      return OK;
+    };
 
     socket.on('data', (chunk) => {
       let frames: RespValue[];
@@ -133,7 +231,7 @@ export function startServer(options: ServerOptions = {}): net.Server {
           continue;
         }
         const name = (argv[0] as Buffer).toString('latin1').toLowerCase();
-        if (name === 'psync') {
+        if (name === 'psync' && !tx.queue) {
           // Everything before this point goes into the stream first, so the snapshot and offset
           // include it; the replica's first bytes must be the PSYNC reply itself.
           flush();
@@ -141,7 +239,7 @@ export function startServer(options: ServerOptions = {}): net.Server {
           replies.length = 0;
           continue;
         }
-        replies.push(encode(execute(name, argv, conn)));
+        replies.push(encode(run(name, argv)));
       }
 
       // Log first, reply second: a client never hears OK for a write that is not in the file.
@@ -150,7 +248,10 @@ export function startServer(options: ServerOptions = {}): net.Server {
       else if (replies.length > 0) socket.write(Buffer.concat(replies));
     });
 
-    socket.on('close', () => say(`client disconnected: ${peer}`));
+    socket.on('close', () => {
+      db.unwatch(tx.watch);
+      say(`client disconnected: ${peer}`);
+    });
     socket.on('error', (err) => say(`socket error from ${peer}: ${err.message}`));
   });
 

@@ -8,6 +8,15 @@
  * Active: `activeExpireCycle` sweeps keys that have a TTL in the background, so expired keys
  * nobody reads again still free their memory.
  */
+
+/** One client's WATCHed keys. Its EXEC fails if any of them changes first, as in Redis. */
+export class Watch {
+  /** Set when a watched key changed. */
+  dirty = false;
+  /** Each watched key, and whether it had already expired (but not been deleted) at WATCH. */
+  readonly keys = new Map<string, boolean>();
+}
+
 export class Keyspace {
   private readonly values = new Map<string, unknown>();
   /** Absolute expiry times in Unix milliseconds, only for keys that have one. */
@@ -27,6 +36,8 @@ export class Keyspace {
   onExpire: ((key: string) => void) | undefined;
   /** Where the active sweep stopped, so each call carries on instead of rechecking the same keys. */
   private cursor: Iterator<[string, number]> = this.expires.entries();
+  /** The clients watching each key. */
+  private readonly watchers = new Map<string, Set<Watch>>();
 
   /** Number of keys, counting expired ones not removed yet (same as Redis' DBSIZE). */
   get size(): number {
@@ -52,6 +63,7 @@ export class Keyspace {
   set(key: string, value: unknown, keepTtl = false): void {
     if (!keepTtl) this.expires.delete(key);
     this.values.set(key, value);
+    this.touch(key);
   }
 
   /** Returns true if the key existed (and had not expired). */
@@ -59,6 +71,7 @@ export class Keyspace {
     const existed = this.has(key);
     this.values.delete(key);
     this.expires.delete(key);
+    if (existed) this.touch(key);
     return existed;
   }
 
@@ -66,6 +79,7 @@ export class Keyspace {
   setExpiry(key: string, expiresAtMs: number): boolean {
     if (!this.has(key)) return false;
     this.expires.set(key, expiresAtMs);
+    this.touch(key);
     return true;
   }
 
@@ -76,7 +90,51 @@ export class Keyspace {
 
   /** Removes the key's expiry. Returns true if it had one. */
   persist(key: string): boolean {
-    return this.has(key) && this.expires.delete(key);
+    const removed = this.has(key) && this.expires.delete(key);
+    if (removed) this.touch(key);
+    return removed;
+  }
+
+  /**
+   * Records that a key changed, failing the transactions that watch it. set, delete, setExpiry
+   * and persist do this themselves; commands that change a collection in place call it, where
+   * Redis does (only when something really changed: SADD of an existing member does not).
+   */
+  touch(key: string): void {
+    for (const watch of this.watchers.get(key) ?? []) watch.dirty = true;
+  }
+
+  watch(watch: Watch, key: string): void {
+    if (watch.keys.has(key)) return;
+    watch.keys.set(key, this.isExpired(key));
+    let watching = this.watchers.get(key);
+    if (watching === undefined) this.watchers.set(key, (watching = new Set()));
+    watching.add(watch);
+  }
+
+  unwatch(watch: Watch): void {
+    for (const key of watch.keys.keys()) {
+      const watching = this.watchers.get(key);
+      watching?.delete(watch);
+      if (watching?.size === 0) this.watchers.delete(key);
+    }
+    watch.keys.clear();
+    watch.dirty = false;
+  }
+
+  /** True if EXEC must fail: a watched key changed, or expired after WATCH (Redis 7's rule). */
+  watchFailed(watch: Watch): boolean {
+    if (watch.dirty) return true;
+    for (const [key, expiredAtWatch] of watch.keys) {
+      if (!expiredAtWatch && this.isExpired(key)) return true;
+    }
+    return false;
+  }
+
+  /** Still stored but past its expiry time, without deleting it. */
+  private isExpired(key: string): boolean {
+    const expiresAt = this.expires.get(key);
+    return this.values.has(key) && expiresAt !== undefined && Date.now() > expiresAt;
   }
 
   /**
@@ -122,6 +180,12 @@ export class Keyspace {
     this.values.delete(key);
     this.expires.delete(key);
     this.onExpire?.(key);
+    // Like Redis: deleting a key that had already expired when it was watched changes nothing
+    // for that watcher; for anyone who watched it alive, it is a change.
+    for (const watch of this.watchers.get(key) ?? []) {
+      if (watch.keys.get(key)) watch.keys.set(key, false);
+      else watch.dirty = true;
+    }
   }
 
   /** Removes every key, as a replica does before loading a full copy from its primary. */
@@ -129,6 +193,7 @@ export class Keyspace {
     this.values.clear();
     this.expires.clear();
     this.cursor = this.expires.entries();
+    for (const watching of this.watchers.values()) for (const watch of watching) watch.dirty = true;
   }
 
   /** Every key with its value and expiry time, expired ones included, without changing anything. */

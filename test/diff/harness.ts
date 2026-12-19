@@ -75,13 +75,18 @@ export async function connectReference(target: { host: string; port: number }): 
 }
 
 /** A fresh redis-ts on a free port, with an empty keyspace. */
-export async function startOurs(): Promise<{ client: Client; stop: () => Promise<void> }> {
+export async function startOurs(): Promise<{
+  client: Client;
+  port: number;
+  stop: () => Promise<void>;
+}> {
   const server = startServer({ port: 0, host: '127.0.0.1', log: false });
   await once(server, 'listening');
   const { port } = server.address() as net.AddressInfo;
   const client = await Client.connect(port);
   return {
     client,
+    port,
     stop: async () => {
       client.close();
       server.close();

@@ -130,6 +130,7 @@ const commandList: Command[] = [
     handler: (argv, db) => {
       if (argv.length % 2 !== 0) return wrongArity('hset'); // field without a value
       const hash = lookupOrCreate<Hash>(db, key(argv[1]), Map);
+      db.touch(key(argv[1])); // even when the values are the same, as in Redis
       let added = 0;
       for (let i = 2; i < argv.length; i += 2) {
         const field = key(argv[i]);
@@ -156,6 +157,7 @@ const commandList: Command[] = [
       const hash = lookup<Hash>(db, k, Map);
       if (hash === undefined) return integer(0);
       const removed = argv.slice(2).filter((f) => hash.delete(key(f))).length;
+      if (removed > 0) db.touch(k);
       if (hash.size === 0) db.delete(k);
       return integer(removed);
     },
@@ -188,6 +190,7 @@ const commandList: Command[] = [
       const set = lookupOrCreate<StringSet>(db, key(argv[1]), Set);
       const before = set.size;
       for (const member of argv.slice(2)) set.add(key(member));
+      if (set.size > before) db.touch(key(argv[1]));
       return integer(set.size - before);
     },
   },
@@ -200,6 +203,7 @@ const commandList: Command[] = [
       const set = lookup<StringSet>(db, k, Set);
       if (set === undefined) return integer(0);
       const removed = argv.slice(2).filter((m) => set.delete(key(m))).length;
+      if (removed > 0) db.touch(k);
       if (set.size === 0) db.delete(k);
       return integer(removed);
     },
@@ -237,7 +241,15 @@ const commandList: Command[] = [
         pairs.push([score, key(argv[i + 1])]);
       }
       const zset = lookupOrCreate<SortedSet>(db, key(argv[1]), SortedSet);
-      return integer(pairs.filter(([score, member]) => zset.add(member, score)).length);
+      let added = 0;
+      let changed = false;
+      for (const [score, member] of pairs) {
+        const old = zset.score(member);
+        if (zset.add(member, score)) added++;
+        if (old !== score) changed = true; // new, or moved: the same score is no change
+      }
+      if (changed) db.touch(key(argv[1]));
+      return integer(added);
     },
   },
   {
@@ -252,6 +264,7 @@ const commandList: Command[] = [
       const score = (zset.score(member) ?? 0) + increment;
       // Only inf + -inf gets here, so the set already exists and is left unchanged.
       if (Number.isNaN(score)) return error('ERR resulting score is not a number (NaN)');
+      if (zset.score(member) !== score) db.touch(key(argv[1])); // ZINCRBY by 0 changes nothing
       zset.add(member, score);
       return bulk(formatScore(score));
     },
@@ -265,6 +278,7 @@ const commandList: Command[] = [
       const zset = lookup<SortedSet>(db, k, SortedSet);
       if (zset === undefined) return integer(0);
       const removed = argv.slice(2).filter((m) => zset.remove(key(m))).length;
+      if (removed > 0) db.touch(k);
       if (zset.size === 0) db.delete(k);
       return integer(removed);
     },
@@ -324,21 +338,28 @@ const commandList: Command[] = [
 export const commands = new Map<string, Command>(commandList.map((c) => [c.name, c]));
 
 /**
+ * The unknown-command or wrong-arity error for argv, or null if it may run. `arity` is given for
+ * the commands the server handles itself (MULTI, ROLE, ...); others come from the command table.
+ */
+export function checkCommand(argv: Buffer[], arity?: number): RespValue | null {
+  const name = (argv[0] as Buffer).toString();
+  const expected = arity ?? commands.get(name.toLowerCase())?.arity;
+  if (expected === undefined) return unknownCommand(name, argv);
+  if ((expected > 0 && argv.length !== expected) || (expected < 0 && argv.length < -expected)) {
+    return wrongArity(name.toLowerCase());
+  }
+  return null;
+}
+
+/**
  * Looks up the command named by argv[0], checks its arity and runs it.
  * Command names are case-insensitive: `ping`, `PING` and `PiNg` are the same command.
  */
 export function dispatch(argv: Buffer[], db: Keyspace): RespValue {
-  const nameBytes = argv[0];
-  if (nameBytes === undefined) return error('ERR empty command');
-
-  const name = nameBytes.toString();
-  const command = commands.get(name.toLowerCase());
-  if (command === undefined) return unknownCommand(name, argv);
-
-  const { arity } = command;
-  if ((arity > 0 && argv.length !== arity) || (arity < 0 && argv.length < -arity)) {
-    return wrongArity(command.name);
-  }
+  if (argv[0] === undefined) return error('ERR empty command');
+  const invalid = checkCommand(argv);
+  if (invalid) return invalid;
+  const command = commands.get(argv[0].toString().toLowerCase()) as Command;
   try {
     return command.handler(argv, db);
   } catch (err) {
@@ -452,6 +473,7 @@ function ttl(msPerUnit: number): CommandHandler {
 function push(atHead: boolean): CommandHandler {
   return (argv, db) => {
     const list = lookupOrCreate<List>(db, key(argv[1]), Array);
+    db.touch(key(argv[1]));
     const items = argv.slice(2);
     if (atHead) {
       // LPUSH a b c leaves c first. Rebuilt in place, since unshift(...items) overflows the stack
@@ -484,6 +506,7 @@ function pop(name: 'lpop' | 'rpop'): CommandHandler {
       name === 'lpop'
         ? list.splice(0, count ?? 1)
         : list.splice(Math.max(0, list.length - (count ?? 1))).reverse();
+    if (taken.length > 0) db.touch(k);
     if (list.length === 0) db.delete(k); // Redis never keeps an empty list
     return count === undefined ? bulk(taken[0] as Buffer) : array(taken.map(bulk));
   };

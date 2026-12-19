@@ -365,6 +365,7 @@ class PrimaryLink {
     // command split across packets counts once it has fully arrived.
     const parser = new RespParser(false);
     let partialBytes: Buffer = Buffer.alloc(0);
+    let tx: { commands: Buffer[][]; bytes: Buffer[] } | null = null;
     const onData = (chunk: Buffer) => {
       const data = partialBytes.length > 0 ? Buffer.concat([partialBytes, chunk]) : chunk;
       let frames;
@@ -378,19 +379,42 @@ class PrimaryLink {
       const used = data.length - parser.pending;
       partialBytes = data.subarray(used);
       if (used === 0) return;
-      const commands = frames.map((f) => toArgv(f) ?? []);
-      const getack = commands.some(
-        (argv) =>
-          argv.length >= 2 &&
-          argv[0]!.toString().toLowerCase() === 'replconf' &&
-          argv[1]!.toString().toLowerCase() === 'getack',
-      );
-      this.repl.applyStream(
-        commands.filter(
-          (argv) => argv.length > 0 && argv[0]!.toString().toLowerCase() !== 'replconf',
-        ),
-        data.subarray(0, used),
-      );
+      // A transaction is applied, counted and passed on only once its EXEC arrives, so readers
+      // here never see half of one, and a dropped link makes the primary resend it whole.
+      const ready: Buffer[][] = [];
+      const readyBytes: Buffer[] = [];
+      let getack = false;
+      let position = 0;
+      for (const frame of frames) {
+        const size = encode(frame).length;
+        const bytes = data.subarray(position, position + size);
+        position += size;
+        const argv = toArgv(frame) ?? [];
+        const name = argv[0]?.toString().toLowerCase();
+        if (tx) {
+          tx.commands.push(argv);
+          tx.bytes.push(bytes);
+          if (name === 'exec') {
+            ready.push(...tx.commands);
+            readyBytes.push(...tx.bytes);
+            tx = null;
+          }
+          continue;
+        }
+        if (name === 'multi') {
+          tx = { commands: [argv], bytes: [bytes] };
+          continue;
+        }
+        if (name === 'replconf') getack ||= argv[1]?.toString().toLowerCase() === 'getack';
+        else if (argv.length > 0) ready.push(argv);
+        readyBytes.push(bytes);
+      }
+      if (position !== used) {
+        this.repl.hooks.log('replication: the primary sent commands in an unexpected encoding');
+        socket.destroy();
+        return;
+      }
+      if (readyBytes.length > 0) this.repl.applyStream(ready, Buffer.concat(readyBytes));
       if (getack) ack();
     };
     reader.handOver(onData);

@@ -6,7 +6,8 @@ the RESP protocol, so standard clients such as `redis-cli` and `ioredis` can tal
 > **Status: in progress.** The server speaks RESP and handles `PING`, `ECHO` and the string
 > commands `GET`, `SET`, `INCR`, `DEL` and `EXISTS`, plus lists, hashes, sets, sorted sets and key
 > expiry (`EXPIRE`, `TTL`, `PERSIST`, ...), with optional append-only file persistence and
-> replication (`REPLICAOF`, `ROLE`) with partial resynchronisation. Every command is checked
+> replication (`REPLICAOF`, `ROLE`) with partial resynchronisation, and transactions (`MULTI`,
+> `EXEC`, `DISCARD`, `WATCH`). Every command is checked
 > against a real Redis 7 by differential tests.
 
 ## Why
@@ -54,6 +55,13 @@ PORT=6381 REPLICAOF="127.0.0.1 6380" npm run dev
 redis-ts replicates only from redis-ts: it sends its snapshot as commands rather than an RDB file
 ([ADR 2](docs/adr/0002-replication-protocol-and-snapshot-format.md)).
 
+### Transactions
+
+`MULTI` queues commands and `EXEC` runs them together; `WATCH` makes `EXEC` fail (a null
+reply) if a watched key changes first, as in Redis 7, including a key that expires. A transaction
+reaches the AOF and replicas whole, wrapped in `MULTI`/`EXEC`: a crash in the middle of writing
+one drops it at restart, and a replica applies it only once its `EXEC` has arrived.
+
 ### Differential tests
 
 The tests in `test/diff` send the same commands to redis-ts and to a real Redis, and fail if any
@@ -84,21 +92,49 @@ prints the seed to replay with `FUZZ_SEED=<n>`.
 ## Project layout
 
 ```
-src/
-  server.ts            TCP server and connections
-  protocol/resp.ts     streaming RESP parser and encoder
-  commands/            command table and handlers
-  store/keyspace.ts    keyspace and expiry
-  datatypes/           data structures (skip list for sorted sets)
-  persistence/aof.ts   append-only file
-  replication/         primary/replica replication
-test/
-  unit/                unit tests
-  integration/         tests over a real TCP connection
-  diff/                differential tests against real Redis
-bench/                 benchmarks against real Redis
-docs/adr/              architecture decision records
+src/                         server implementation
+  server.ts                  TCP listener, connections, transactions, command routing
+  protocol/
+    resp.ts                  RESP parser, encoder, and reply helpers
+  commands/
+    index.ts                 command table, validation, and handlers
+  store/
+    keyspace.ts              key/value storage, expiry, WATCH tracking
+  datatypes/
+    skiplist.ts              sorted-set ordering and rank lookup
+  persistence/
+    aof.ts                   append-only file writing and replay
+  replication/
+    replication.ts           primary/replica handshake and streaming
+    backlog.ts               recent bytes for partial resynchronisation
+    snapshot.ts              snapshot encoding for full resynchronisation
+test/                        automated checks
+  unit/                      isolated module behavior
+    commands.test.ts         command replies and data type behavior
+    keyspace.test.ts          storage, expiry, and watched keys
+    skiplist.test.ts          sorted-set data structure
+    resp.test.ts              protocol parsing and encoding
+    aof.test.ts               append-only file replay and recovery
+    replication.test.ts       replication data and backlog behavior
+  integration/                server behavior over TCP and process restarts
+  diff/                       command-by-command comparison with Redis
+    harness.ts                starts clients and normalizes responses
+    differential.test.ts      fixed and randomized compatibility scenarios
+bench/                        benchmarks against real Redis
+docs/
+  code-guide.html             explanation of the source and request flow
+  adr/                        architecture decision records
+    0001-record-architecture-decisions.md
+    0002-replication-protocol-and-snapshot-format.md
+
+package.json                  scripts and dependencies
+tsconfig*.json                TypeScript compiler settings
+vitest.config.ts              test runner settings
+eslint.config.js              lint rules
+docker-compose.yml            local Redis service for differential tests
 ```
+
+For an explanation of the code and how its parts work together, see [the code guide](docs/code-guide.html).
 
 ## Planned features
 
@@ -110,7 +146,7 @@ docs/adr/              architecture decision records
 - [x] Append-only file persistence, with crash-recovery tests
 - [x] Differential tests against real Redis
 - [x] Replication with partial resynchronisation
-- [ ] Transactions: `MULTI`, `EXEC`, `DISCARD`, `WATCH`
+- [x] Transactions: `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH`
 - [ ] Pub/sub
 - [ ] Memory limits and eviction policies
 - [ ] `INFO`
