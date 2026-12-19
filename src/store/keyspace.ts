@@ -46,6 +46,8 @@ export class Keyspace {
   policy: EvictionPolicy = 'noeviction';
   /** Keys deleted by eviction so far (Redis' evicted_keys). */
   evictedKeys = 0;
+  /** Expired keys deleted so far (Redis' expired_keys). */
+  expiredKeys = 0;
   /** Each key's size when last measured, their total, and the keys changed since then. */
   private readonly sizes = new Map<string, number>();
   private used = 0;
@@ -60,6 +62,11 @@ export class Keyspace {
   /** Number of keys, counting expired ones not removed yet (same as Redis' DBSIZE). */
   get size(): number {
     return this.values.size;
+  }
+
+  /** Number of keys with an expiry time. */
+  get volatileKeys(): number {
+    return this.expires.size;
   }
 
   /** Returns the value, or undefined if the key is missing or has expired. */
@@ -274,6 +281,7 @@ export class Keyspace {
 
   private expire(key: string): void {
     this.remove(key);
+    this.expiredKeys++;
     this.onExpire?.(key);
     // Like Redis: deleting a key that had already expired when it was watched changes nothing
     // for that watcher; for anyone who watched it alive, it is a change.

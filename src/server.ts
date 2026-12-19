@@ -5,6 +5,7 @@ import { AppendOnlyFile, FSYNC_POLICIES, replayAof, type FsyncPolicy } from './p
 import { Replication, type Connection } from './replication/replication.js';
 import { snapshot } from './replication/snapshot.js';
 import { PubSub, type Kind, type Subscriber } from './pubsub/pubsub.js';
+import { info } from './info.js';
 import { Keyspace, Watch } from './store/keyspace.js';
 import { EVICTION_POLICIES, parseBytes, type EvictionPolicy } from './store/memory.js';
 import {
@@ -66,6 +67,7 @@ const SERVER_ARITY: Record<string, number> = {
   punsubscribe: -1,
   publish: 3,
   pubsub: -2,
+  info: -1,
 };
 /** All a subscribed client may run, as in Redis with RESP2. */
 const SUBSCRIBED_OK = new Set(['subscribe', 'unsubscribe', 'psubscribe', 'punsubscribe', 'ping']);
@@ -103,6 +105,12 @@ export function startServer(options: ServerOptions = {}): net.Server {
     }
     aof = new AppendOnlyFile(options.aof.path, options.aof.fsync);
   }
+
+  // Counters for INFO.
+  const startedAt = Date.now();
+  const connections = new Set<Connection>();
+  let connectionsReceived = 0;
+  let commandsProcessed = 0;
 
   const repl = new Replication(
     {
@@ -146,6 +154,8 @@ export function startServer(options: ServerOptions = {}): net.Server {
     const peer = `${socket.remoteAddress ?? 'unknown'}:${socket.remotePort ?? 0}`;
     const parser = new RespParser();
     const conn: Connection = { socket, listeningPort: 0 };
+    connections.add(conn);
+    connectionsReceived++;
     // MULTI state: queued commands (null outside MULTI), whether queueing hit an error, WATCHes.
     const tx = { queue: null as Buffer[][] | null, failed: false, watch: new Watch() };
     const sub: Subscriber = {
@@ -188,6 +198,23 @@ export function startServer(options: ServerOptions = {}): net.Server {
         case 'publish':
           // shortcut: not sent to replicas (Redis does, for their subscribers); add if needed.
           return integer(pubsub.publish(argv[1] as Buffer, argv[2] as Buffer));
+        case 'info':
+          return bulk(
+            info(
+              argv.slice(1).map((a) => a.toString()),
+              {
+                db,
+                repl,
+                pubsub,
+                port: (server.address() as net.AddressInfo).port,
+                aofEnabled: aof !== undefined,
+                startedAt,
+                connectedClients: [...connections].filter((c) => !c.replica).length,
+                connectionsReceived,
+                commandsProcessed,
+              },
+            ),
+          );
         case 'pubsub':
           return pubsubCommand(pubsub, argv);
         case 'ping':
@@ -318,6 +345,7 @@ export function startServer(options: ServerOptions = {}): net.Server {
           replies.length = 0;
           continue;
         }
+        commandsProcessed++;
         for (const reply of [run(name, argv)].flat()) replies.push(encode(reply));
       }
 
@@ -328,6 +356,7 @@ export function startServer(options: ServerOptions = {}): net.Server {
     });
 
     socket.on('close', () => {
+      connections.delete(conn);
       db.unwatch(tx.watch);
       for (const kind of ['channels', 'patterns'] as const) {
         for (const name of sub[kind]) pubsub.unsubscribe(sub, kind, name);

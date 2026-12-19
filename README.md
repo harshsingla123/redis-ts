@@ -8,7 +8,7 @@ the RESP protocol, so standard clients such as `redis-cli` and `ioredis` can tal
 > expiry (`EXPIRE`, `TTL`, `PERSIST`, ...), with optional append-only file persistence and
 > replication (`REPLICAOF`, `ROLE`) with partial resynchronisation, transactions (`MULTI`,
 > `EXEC`, `DISCARD`, `WATCH`), pub/sub (`SUBSCRIBE`, `PSUBSCRIBE`, `PUBLISH`) and a memory limit
-> with eviction policies. Every command is checked against a real Redis 7 by differential tests.
+> with eviction policies, and `INFO`. Every command is checked against a real Redis 7 by differential tests.
 
 ## Why
 
@@ -90,6 +90,14 @@ Memory is an estimate of the data's size, not the process's: Node.js cannot tell
 one key takes, and its heap only shrinks when the garbage collector runs. Each key counts its
 bytes plus a fixed overhead, and a large collection is measured from a sample of its elements.
 
+### INFO
+
+`INFO [section ...]` reports the server's state in Redis' format: the Server, Clients, Memory,
+Persistence, Stats, Replication and Keyspace sections, with the fields that apply to redis-ts
+(`used_memory`, `evicted_keys`, `expired_keys`, `connected_slaves`, `db0:keys=...` and so on).
+`used_memory` is the data's estimated size, the number `maxmemory` is checked against;
+`used_memory_rss` is the whole process.
+
 ### Differential tests
 
 The tests in `test/diff` send the same commands to redis-ts and to a real Redis, and fail if any
@@ -133,6 +141,7 @@ src/                         server implementation
     skiplist.ts              sorted-set ordering and rank lookup
   persistence/
     aof.ts                   append-only file writing and replay
+  info.ts                    INFO sections and fields
   replication/
     replication.ts           primary/replica handshake and streaming
     backlog.ts               recent bytes for partial resynchronisation
@@ -179,7 +188,7 @@ For an explanation of the code and how its parts work together, see [the code gu
 - [x] Transactions: `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH`
 - [x] Pub/sub
 - [x] Memory limits and eviction policies
-- [ ] `INFO`
+- [x] `INFO`
 - [ ] Benchmarks and profiling against real Redis
 
 ## License

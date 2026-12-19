@@ -335,6 +335,7 @@ const scenarios: Record<string, Step[]> = {
     'NOSUCHCOMMAND',
     'NOSUCHCOMMAND with some args',
     'get', // names are case-insensitive, errors use the lower-case name
+    'INFO nosuchsection', // other INFO output describes each server, so it cannot match
   ],
   strings: [
     'GET missing',

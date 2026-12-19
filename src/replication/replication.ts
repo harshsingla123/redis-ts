@@ -196,6 +196,32 @@ export class Replication {
     this.send(bytes);
   }
 
+  /** The field:value pairs of INFO's Replication section. */
+  info(): [string, string | number][] {
+    const ids: [string, string | number][] = [
+      ['master_replid', this.replid],
+      ['master_replid2', this.replid2],
+      ['master_repl_offset', this.backlog.offset],
+      ['second_repl_offset', this.secondReplidOffset],
+      ['repl_backlog_size', this.backlog.size],
+    ];
+    if (this.link) {
+      return [
+        ['role', 'slave'],
+        ['master_host', this.link.host],
+        ['master_port', this.link.port],
+        ['master_link_status', this.link.state === 'connected' ? 'up' : 'down'],
+        ['slave_repl_offset', this.backlog.offset],
+        ...ids,
+      ];
+    }
+    const replicas = [...this.replicas].map((r, i): [string, string] => [
+      `slave${i}`,
+      `ip=${(r.socket.remoteAddress ?? '?').replace(/^::ffff:/, '')},port=${r.listeningPort},state=online,offset=${r.replica?.ackOffset ?? 0}`,
+    ]);
+    return [['role', 'master'], ['connected_slaves', replicas.length], ...replicas, ...ids];
+  }
+
   private replicaOf(hostArg: Buffer, portArg: Buffer): RespValue {
     const host = hostArg.toString();
     const portText = portArg.toString();
