@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { aofEntries, checkCommand, commands, dispatch } from './commands/index.js';
@@ -41,16 +42,22 @@ export interface ServerOptions {
   maxmemory?: number;
   /** What to delete when over maxmemory (default noeviction: refuse writes that add data). */
   maxmemoryPolicy?: EvictionPolicy;
+  /** Clients must send this with AUTH before anything else, like Redis' `requirepass`. */
+  password?: string;
 }
 
 const READONLY = error("READONLY You can't write against a read only replica.");
 const QUEUED = simple('QUEUED');
 const EXECABORT = error('EXECABORT Transaction discarded because of previous errors.');
 const NOT_IN_MULTI = error('ERR Command not allowed inside a transaction');
+const NOAUTH = error('NOAUTH Authentication required.');
+/** A client that has not sent the password can't make the server buffer more than this. */
+const MAX_BYTES_BEFORE_AUTH = 64 * 1024;
 const OOM_MESSAGE = "OOM command not allowed when used memory > 'maxmemory'.";
 const OOM = error(OOM_MESSAGE);
 /** Arity of the commands the server handles itself, outside the command table. */
 const SERVER_ARITY: Record<string, number> = {
+  auth: -2,
   multi: 1,
   exec: 1,
   discard: 1,
@@ -83,6 +90,7 @@ export function startServer(options: ServerOptions = {}): net.Server {
   db.maxmemory = options.maxmemory ?? 0;
   db.policy = options.maxmemoryPolicy ?? 'noeviction';
   const pubsub = new PubSub();
+  const password = options.password === undefined ? null : sha256(options.password);
 
   // Write commands waiting to go to the AOF and the replicas, in the order they took effect.
   const pending: Buffer[][] = [];
@@ -158,6 +166,8 @@ export function startServer(options: ServerOptions = {}): net.Server {
     const conn: Connection = { socket, listeningPort: 0 };
     connections.add(conn);
     connectionsReceived++;
+    let authenticated = password === null;
+    let bytesBeforeAuth = 0;
     // MULTI state: queued commands (null outside MULTI), whether queueing hit an error, WATCHes.
     const tx = { queue: null as Buffer[][] | null, failed: false, watch: new Watch() };
     const sub: Subscriber = {
@@ -186,8 +196,28 @@ export function startServer(options: ServerOptions = {}): net.Server {
       });
     };
 
+    /** AUTH [username] password. There is one user, `default`, as in Redis without ACLs. */
+    const auth = (argv: Buffer[]): RespValue => {
+      if (argv.length > 3) return error('ERR syntax error');
+      if (password === null && argv.length === 2) {
+        return error(
+          'ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?',
+        );
+      }
+      const user = argv.length === 3 ? argv[1]!.toString() : 'default';
+      // Equal-length hashes, compared in constant time: the reply's timing says nothing.
+      const matches = password === null || timingSafeEqual(sha256(argv.at(-1)!), password);
+      if (user !== 'default' || !matches) {
+        return error('WRONGPASS invalid username-password pair or user is disabled.');
+      }
+      authenticated = true;
+      return OK;
+    };
+
     const perform = (name: string, argv: Buffer[]): RespValue | RespValue[] => {
       switch (name) {
+        case 'auth':
+          return auth(argv);
         case 'unwatch':
           db.unwatch(tx.watch);
           return OK;
@@ -314,6 +344,10 @@ export function startServer(options: ServerOptions = {}): net.Server {
     };
 
     socket.on('data', (chunk) => {
+      if (!authenticated && (bytesBeforeAuth += chunk.length) > MAX_BYTES_BEFORE_AUTH) {
+        socket.destroy();
+        return;
+      }
       let frames: RespValue[];
       try {
         frames = parser.feed(chunk);
@@ -344,6 +378,11 @@ export function startServer(options: ServerOptions = {}): net.Server {
           continue;
         }
         const name = (argv[0] as Buffer).toString('latin1').toLowerCase();
+        if (!authenticated && name !== 'auth') {
+          // Unknown commands first, as in Redis: clients fall back from HELLO to AUTH on that error.
+          replies.push(encode(checkCommand(argv, SERVER_ARITY[name]) ?? NOAUTH));
+          continue;
+        }
         if (name === 'psync' && !tx.queue) {
           // Everything before this point goes into the stream first, so the snapshot and offset
           // include it; the replica's first bytes must be the PSYNC reply itself.
@@ -395,7 +434,7 @@ export function startServer(options: ServerOptions = {}): net.Server {
 
 // Start listening only when this file is run directly (not when imported by tests).
 // Settings come from the environment: PORT, APPENDONLY=yes, AOF_PATH, APPENDFSYNC,
-// REPLICAOF="host port", MAXMEMORY (like 100mb) and MAXMEMORY_POLICY.
+// REPLICAOF="host port", MAXMEMORY (like 100mb), MAXMEMORY_POLICY and REQUIREPASS.
 const entry = process.argv[1];
 if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
   const { PORT, APPENDONLY, AOF_PATH = 'appendonly.aof', APPENDFSYNC = 'everysec' } = process.env;
@@ -416,7 +455,12 @@ if (entry !== undefined && import.meta.url === pathToFileURL(entry).href) {
       primaryHost && primaryPort ? { host: primaryHost, port: Number(primaryPort) } : undefined,
     maxmemory,
     maxmemoryPolicy: MAXMEMORY_POLICY as EvictionPolicy,
+    password: process.env.REQUIREPASS || undefined, // empty means none, as in Redis
   });
+}
+
+function sha256(data: string | Buffer): Buffer {
+  return createHash('sha256').update(data).digest();
 }
 
 const commandName = (argv: Buffer[]) => argv[0]!.toString('latin1').toLowerCase();

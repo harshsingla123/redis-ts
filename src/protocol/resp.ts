@@ -31,6 +31,7 @@ export class RespProtocolError extends Error {
 const MAX_BULK_LENGTH = 512 * 1024 * 1024; // same as Redis' default proto-max-bulk-len
 const MAX_ARRAY_LENGTH = 1024 * 1024;
 const MAX_INLINE_LENGTH = 64 * 1024; // same as Redis' PROTO_INLINE_MAX_SIZE
+const MAX_DEPTH = 32; // arrays in arrays: parsing recurses, so unlimited depth overflows the stack
 
 const CR = 0x0d;
 const LF = 0x0a;
@@ -77,7 +78,7 @@ export class RespParser {
   }
 }
 
-function parseValue(buf: Buffer, offset: number): Parsed {
+function parseValue(buf: Buffer, offset: number, depth = 0): Parsed {
   switch (buf[offset]) {
     case 0x2b: // '+'
       return parseLine(buf, offset, (line) => ({ type: 'simple', value: line.toString() }));
@@ -88,7 +89,7 @@ function parseValue(buf: Buffer, offset: number): Parsed {
     case 0x24: // '$'
       return parseBulk(buf, offset);
     case 0x2a: // '*'
-      return parseArray(buf, offset);
+      return parseArray(buf, offset, depth);
     default:
       return parseInline(buf, offset);
   }
@@ -124,7 +125,8 @@ function parseBulk(buf: Buffer, offset: number): Parsed {
 }
 
 /** `*<count>\r\n` followed by `count` values, or `*-1\r\n` for null. */
-function parseArray(buf: Buffer, offset: number): Parsed {
+function parseArray(buf: Buffer, offset: number, depth: number): Parsed {
+  if (depth >= MAX_DEPTH) throw new RespProtocolError('arrays nested too deeply');
   const headerEnd = findCRLF(buf, offset + 1);
   if (headerEnd === -1) return undefined;
 
@@ -138,7 +140,7 @@ function parseArray(buf: Buffer, offset: number): Parsed {
   const items: RespValue[] = [];
   for (let i = 0; i < count; i++) {
     if (next >= buf.length) return undefined;
-    const item = parseValue(buf, next);
+    const item = parseValue(buf, next, depth + 1);
     if (item === undefined) return undefined; // the whole array waits until every item arrived
     items.push(item.value);
     next = item.next;

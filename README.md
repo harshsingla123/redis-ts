@@ -90,6 +90,12 @@ Memory is an estimate of the data's size, not the process's: Node.js cannot tell
 one key takes, and its heap only shrinks when the garbage collector runs. Each key counts its
 bytes plus a fixed overhead, and a large collection is measured from a sample of its elements.
 
+### Password
+
+`REQUIREPASS=<password>` makes clients send `AUTH <password>` (or `AUTH default <password>`) before
+any other command. The password and all data travel unencrypted, so put TLS in front of a server that
+is reachable from the internet. A replica cannot log in to a primary that has a password.
+
 ### INFO
 
 `INFO [section ...]` reports the server's state in Redis' format: the Server, Clients, Memory,
