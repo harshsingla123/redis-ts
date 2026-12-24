@@ -61,6 +61,26 @@ describe('server over TCP', () => {
     const reply = await exchange(['*1\r\n$abc\r\n'], 1);
     expect(reply).toMatch(/^-ERR Protocol error/);
   });
+
+  it.each([
+    ['a POST', ['POST / HTTP/1.1\r\nHost: x\r\n\r\nSET web hacked\r\n']],
+    ['a POST whose body arrives later', ['POST / HTTP/1.1\r\n', 'SET web hacked\r\n']],
+    [
+      'any other method, at its Host header',
+      ['PUT / HTTP/1.1\r\nhost: x\r\n\r\nSET web hacked\r\n'],
+    ],
+  ])('closes the connection on %s, so a web page cannot run commands', async (_, chunks) => {
+    const socket = net.connect(port, '127.0.0.1');
+    socket.on('error', () => {}); // the server may reset the connection while we still write
+    const closed = new Promise((resolve) => socket.on('close', resolve));
+    socket.resume();
+    for (const chunk of chunks) {
+      socket.write(chunk);
+      await new Promise((r) => setTimeout(r, 20)); // force separate TCP writes
+    }
+    await closed;
+    expect(await exchange(['GET web\r\n'], 5)).toBe('$-1\r\n');
+  });
 });
 
 describe('string commands over TCP', () => {

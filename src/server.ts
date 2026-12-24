@@ -378,6 +378,13 @@ export function startServer(options: ServerOptions = {}): net.Server {
           continue;
         }
         const name = (argv[0] as Buffer).toString('latin1').toLowerCase();
+        if (name === 'post' || name === 'host:') {
+          // An HTTP request, perhaps from a web page: its body must not run as commands. As in Redis.
+          say(`closed ${peer}: it sent an HTTP request`);
+          flush(); // keep the writes that came before it
+          socket.destroy(); // not end(), which would still read a body that arrives later
+          return;
+        }
         if (!authenticated && name !== 'auth') {
           // Unknown commands first, as in Redis: clients fall back from HELLO to AUTH on that error.
           replies.push(encode(checkCommand(argv, SERVER_ARITY[name]) ?? NOAUTH));
